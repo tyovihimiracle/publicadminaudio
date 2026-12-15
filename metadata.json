@@ -1,0 +1,6 @@
+{
+  "name": "GES Audio Lecture Platform",
+  "description": "Semester-based academic audio lecture and PDF learning Progressive Web Application for 100–400 Level university students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
