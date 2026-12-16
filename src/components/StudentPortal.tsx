@@ -37,9 +37,25 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
+} from 'firebase/auth';
 import { useDevicePlatform } from '../hooks/useDevicePlatform';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { apiFetch, fetchProtectedBlob } from '../lib/api';
+import { apiFetch } from '../lib/api';
+import { auth } from '../lib/firebase';
+import {
+  getPendingPaymentByReference,
+  getStudentDashboardData,
+  markAllNotificationsReadInFirestore,
+  markNotificationReadInFirestore,
+  resolveLectureAudioBlob,
+  resolvePdfBlob,
+  updateUserProfileInFirestore,
+  verifyAndUnlockCourseInFirestore,
+} from '../lib/firestoreDb';
 import {
   VaultTrackMeta,
   formatBytes,
@@ -49,6 +65,7 @@ import {
   saveLectureToVault,
 } from '../lib/offlineAudioVault';
 import type {
+  AcademicLevel,
   CourseBlock,
   LectureItem,
   NotificationItem,
@@ -202,7 +219,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [pdfDownloadingId, setPdfDownloadingId] = useState<number | null>(null);
 
   const [onboardingName, setOnboardingName] = useState(initialUser.fullName);
-  const [onboardingLevel, setOnboardingLevel] = useState<string>('100 Level');
+  const [onboardingLevel, setOnboardingLevel] =
+    useState<AcademicLevel>('100 Level');
   const [profileName, setProfileName] = useState(initialUser.fullName);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -231,12 +249,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       setLoading(true);
       setError(null);
       try {
-        const params = new URLSearchParams();
-        if (lvl) params.set('level', lvl);
-        const query = params.toString() ? `?${params.toString()}` : '';
-        const data = await apiFetch<StudentDashboardPayload>(
-          `/api/student/dashboard${query}`
-        );
+        const data = await getStudentDashboardData(initialUser, lvl);
         setDashboard(data);
         onUserUpdated(data.user);
         setProfileName(data.user.fullName);
@@ -251,13 +264,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         setError(
           err instanceof Error
             ? err.message
-            : 'Unable to reach server. Offline Vault remains available.'
+            : 'Unable to load dashboard right now. Offline Vault remains available.'
         );
       } finally {
         setLoading(false);
       }
     },
-    [onUserUpdated]
+    [initialUser, onUserUpdated]
   );
 
   useEffect(() => {
@@ -297,10 +310,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     setPaymentVerifyBanner('verifying');
     void (async () => {
       try {
+        const pending = await getPendingPaymentByReference(callbackRef);
         await apiFetch('/api/payments/verify', {
           method: 'POST',
-          body: JSON.stringify({ reference: callbackRef }),
+          body: JSON.stringify({
+            reference: callbackRef,
+            expectedAmountNgn: pending?.amountNgn,
+          }),
         });
+        await verifyAndUnlockCourseInFirestore(initialUser, callbackRef);
         if (!cancelled) {
           setPaymentVerifyBanner('verified');
           await loadDashboard();
@@ -448,12 +466,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
     setDownloadProgress((prev) => ({ ...prev, [lecture.id]: 1 }));
     try {
-      const { blob, mimeType } = await fetchProtectedBlob(
-        `/api/lectures/${lecture.id}/audio`,
-        (pct) => {
-          setDownloadProgress((prev) => ({ ...prev, [lecture.id]: pct }));
-        }
-      );
+      const { blob, mimeType } = await resolveLectureAudioBlob(lecture, (pct) => {
+        setDownloadProgress((prev) => ({ ...prev, [lecture.id]: pct }));
+      });
 
       await saveLectureToVault({
         lectureId: lecture.id,
@@ -490,7 +505,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const handleDirectPdfDownload = async (pdf: PdfMaterialItem) => {
     setPdfDownloadingId(pdf.id);
     try {
-      const { blob } = await fetchProtectedBlob(`/api/pdfs/${pdf.id}/file`);
+      const { blob } = await resolvePdfBlob(pdf);
       const url = URL.createObjectURL(
         new Blob([blob], { type: 'application/pdf' })
       );
@@ -590,7 +605,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   const handlePromotionCta = async (notif: NotificationItem) => {
     try {
-      await apiFetch(`/api/notifications/${notif.id}/read`, { method: 'POST' });
+      await markNotificationReadInFirestore(notif.id);
     } catch {
       // ignore
     }
@@ -606,16 +621,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const handleOnboardingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await apiFetch<{ user: UserProfile }>('/api/auth/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          fullName: onboardingName,
-          academicLevel: onboardingLevel,
-        }),
+      const updated = await updateUserProfileInFirestore(initialUser.uid, {
+        fullName: onboardingName,
+        academicLevel: onboardingLevel,
+        needsOnboarding: false,
       });
-      onUserUpdated(res.user);
-      setSelectedLevel(res.user.academicLevel);
-      await loadDashboard(undefined, res.user.academicLevel);
+      onUserUpdated(updated);
+      setSelectedLevel(updated.academicLevel);
+      await loadDashboard(undefined, updated.academicLevel);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to save academic level.'
@@ -627,11 +640,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     e.preventDefault();
     setAccountMessage(null);
     try {
-      const res = await apiFetch<{ user: UserProfile }>('/api/auth/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({ fullName: profileName }),
+      const updated = await updateUserProfileInFirestore(user.uid, {
+        fullName: profileName,
       });
-      onUserUpdated(res.user);
+      onUserUpdated(updated);
       setAccountMessage('Profile updated successfully.');
     } catch (err) {
       setAccountMessage(
@@ -644,24 +656,46 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     e.preventDefault();
     setAccountMessage(null);
     try {
-      const res = await apiFetch<{ message: string; token?: string }>(
-        '/api/auth/change-password',
-        {
-          method: 'POST',
-          body: JSON.stringify({ currentPassword, newPassword }),
-        }
-      );
-      if (res.token) {
-        const { setAuthToken } = await import('../lib/api');
-        setAuthToken(res.token);
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.email) {
+        setAccountMessage('Please sign in again to change your password.');
+        return;
       }
+      const hasPasswordProvider = fbUser.providerData.some(
+        (p) => p.providerId === 'password'
+      );
+      if (!hasPasswordProvider) {
+        setAccountMessage(
+          'This account does not have an email/password credential attached.'
+        );
+        return;
+      }
+      if (newPassword.length < 8) {
+        setAccountMessage('New password must be at least 8 characters.');
+        return;
+      }
+      const credential = EmailAuthProvider.credential(
+        fbUser.email,
+        currentPassword
+      );
+      await reauthenticateWithCredential(fbUser, credential);
+      await updatePassword(fbUser, newPassword);
       setCurrentPassword('');
       setNewPassword('');
-      setAccountMessage(res.message);
+      setAccountMessage('Password updated successfully.');
     } catch (err) {
-      setAccountMessage(
-        err instanceof Error ? err.message : 'Unable to update password.'
-      );
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        setAccountMessage('Current password is incorrect.');
+      } else if (code === 'auth/requires-recent-login') {
+        setAccountMessage(
+          'Please sign out and sign back in before changing your password.'
+        );
+      } else {
+        setAccountMessage(
+          err instanceof Error ? err.message : 'Unable to update password.'
+        );
+      }
     }
   };
 
@@ -2052,6 +2086,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               {/* ==================== AI TUTOR ==================== */}
               {tab === 'ai-tutor' && (
                 <StudentAiTutorPanel
+                  user={user}
                   selectedLevel={dashboard?.selectedLevel || user.academicLevel}
                   selectedSemester={
                     activeCourse?.semesterNumber === 2
@@ -2380,9 +2415,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          await apiFetch('/api/notifications/read-all', {
-                            method: 'POST',
-                          });
+                          await markAllNotificationsReadInFirestore(user.uid);
                           await loadDashboard(undefined, selectedLevel);
                         }}
                         className="btn btn-link p-0 text-xs fw-bold text-[#5C3A21] dark:text-[#D4A373]"
@@ -2661,16 +2694,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                           disabled={revokingSessions}
                           onClick={async () => {
                             setRevokingSessions(true);
-                            try {
-                              await apiFetch('/api/auth/logout-all', {
-                                method: 'POST',
-                              });
-                            } catch {
-                              // proceed to clear local state regardless
-                            } finally {
-                              setRevokingSessions(false);
-                              onLogout();
-                            }
+                            setRevokingSessions(false);
+                            onLogout();
                           }}
                           className="btn btn-outline-secondary w-100 py-2 text-xs fw-semibold border-[#D6C3B0] dark:border-[#4A3123]"
                         >
@@ -2831,7 +2856,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 </label>
                 <select
                   value={onboardingLevel}
-                  onChange={(e) => setOnboardingLevel(e.target.value)}
+                  onChange={(e) =>
+                    setOnboardingLevel(e.target.value as AcademicLevel)
+                  }
                   className="form-select"
                 >
                   {LEVELS.map((lvl) => (
@@ -2965,6 +2992,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         {activeLecture && (
           <AudioPlayerBar
             key="student-audio-bar"
+            user={user}
             lecture={activeLecture}
             playlist={activePlaylist}
             onSelectLecture={(nextLec) => setActiveLecture(nextLec)}
@@ -2978,6 +3006,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         {activeVideoLecture && (
           <VideoPlayerModal
             key="student-video-modal"
+            user={user}
             lecture={activeVideoLecture}
             onProgressUpdated={handleProgressUpdated}
             onClose={() => setActiveVideoLecture(null)}
@@ -2999,6 +3028,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         {checkoutCourse && dashboard && (
           <CheckoutModal
             key="student-checkout-modal"
+            user={user}
             sessionId={dashboard.selectedSession.id}
             sessionName={dashboard.selectedSession.name}
             academicLevel={dashboard.selectedLevel}
@@ -3014,6 +3044,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
       {!user.needsOnboarding && tab !== 'ai-tutor' && (
         <FloatingAiChatbot
+          user={user}
           selectedLevel={dashboard?.selectedLevel || user.academicLevel}
           selectedSemester={
             activeCourse?.semesterNumber === 2

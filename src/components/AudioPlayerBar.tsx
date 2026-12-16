@@ -12,14 +12,18 @@ import {
   X,
 } from 'lucide-react';
 import { useDevicePlatform } from '../hooks/useDevicePlatform';
-import { apiFetch, fetchProtectedBlob } from '../lib/api';
+import {
+  resolveLectureAudioBlob,
+  saveLectureProgressToFirestore,
+} from '../lib/firestoreDb';
 import {
   formatDuration,
   getLectureFromVault,
 } from '../lib/offlineAudioVault';
-import type { LectureItem } from '../types';
+import type { LectureItem, UserProfile } from '../types';
 
 interface AudioPlayerBarProps {
+  user?: UserProfile | null;
   lecture: LectureItem;
   playlist: LectureItem[];
   onSelectLecture: (lecture: LectureItem) => void;
@@ -35,6 +39,7 @@ interface AudioPlayerBarProps {
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
 
 export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
+  user,
   lecture,
   playlist,
   onSelectLecture,
@@ -77,16 +82,12 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
     onProgressUpdated(lecId, rounded, computedStatus);
 
-    try {
-      await apiFetch(`/api/lectures/${lecId}/progress`, {
-        method: 'POST',
-        body: JSON.stringify({
-          positionSeconds: rounded,
-          status: computedStatus,
-        }),
-      });
-    } catch {
-      // Offline mode: local state stays updated
+    if (user && user.role !== 'admin') {
+      try {
+        await saveLectureProgressToFirestore(user, lecId, rounded, computedStatus);
+      } catch {
+        // Offline mode: local state stays updated
+      }
     }
   };
 
@@ -111,9 +112,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           if (!cancelled) setIsOfflineSource(true);
         } else {
           if (!cancelled) setIsOfflineSource(false);
-          const fetched = await fetchProtectedBlob(
-            `/api/lectures/${lecture.id}/audio`
-          );
+          const fetched = await resolveLectureAudioBlob(lecture);
           blob = fetched.blob;
         }
 

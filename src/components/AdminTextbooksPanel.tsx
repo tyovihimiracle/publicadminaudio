@@ -12,14 +12,33 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { apiFetch, fetchProtectedBlob, uploadMediaInChunks } from '../lib/api';
+import { apiFetch } from '../lib/api';
+import {
+  createTextbookPageInFirestore,
+  deleteTextbookBookInFirestore,
+  deleteTextbookPageInFirestore,
+  downloadMediaBlobFromFirestore,
+  getAdminCoursesData,
+  getAdminTextbooksFromFirestore,
+  updateTextbookExtractedTextInFirestore,
+  uploadMediaChunksToFirestore,
+} from '../lib/firestoreDb';
 import { formatBytes } from '../lib/offlineAudioVault';
 import type { CourseRow, TextbookImageItem } from '../types';
 
 const LEVELS = ['All Levels', '100 Level', '200 Level', '300 Level', '400 Level'] as const;
-const MAX_BUNDLE_FILES = 5;
-const MAX_BUNDLE_BYTES = 520_000;
 const VISIBLE_PAGES_STEP = 60;
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('Failed to read blob'));
+    reader.readAsDataURL(blob);
+  });
+  const commaIdx = dataUrl.indexOf(',');
+  return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+}
 
 interface AdminTextbooksPanelProps {
   selectedSessionId: number;
@@ -177,10 +196,11 @@ async function compressDetachedEntry(entry: {
 }
 
 const ProtectedTextbookImage: React.FC<{
-  textbookId: number;
+  fileName: string;
+  mimeType: string;
   alt: string;
   className?: string;
-}> = ({ textbookId, alt, className = '' }) => {
+}> = ({ fileName, mimeType, alt, className = '' }) => {
   const [srcUrl, setSrcUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -189,7 +209,12 @@ const ProtectedTextbookImage: React.FC<{
     let objectUrl: string | null = null;
     setFailed(false);
 
-    fetchProtectedBlob(`/api/ai/textbooks/${textbookId}/image`)
+    if (!fileName) {
+      setFailed(true);
+      return;
+    }
+
+    downloadMediaBlobFromFirestore(fileName, mimeType || 'image/jpeg')
       .then(({ blob }) => {
         if (!active) return;
         objectUrl = URL.createObjectURL(blob);
@@ -203,7 +228,7 @@ const ProtectedTextbookImage: React.FC<{
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [textbookId]);
+  }, [fileName, mimeType]);
 
   if (failed || !srcUrl) {
     return (
@@ -274,10 +299,8 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
   const loadTextbooks = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<{ textbooks: TextbookImageItem[] }>(
-        '/api/admin/textbooks'
-      );
-      setItems(res.textbooks);
+      const textbooks = await getAdminTextbooksFromFirestore();
+      setItems(textbooks);
     } catch (err) {
       onErrorRef.current(
         err instanceof Error ? err.message : 'Unable to load textbook images.'
@@ -293,11 +316,9 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
 
   useEffect(() => {
     if (!selectedSessionId) return;
-    apiFetch<{ courses: CourseRow[] }>(
-      `/api/admin/courses?sessionId=${selectedSessionId}`
-    )
-      .then((res) => {
-        setCourses(res.courses);
+    getAdminCoursesData(selectedSessionId)
+      .then((courseList) => {
+        setCourses(courseList);
       })
       .catch(() => {
         // optional helper list
@@ -445,158 +466,89 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
     let skippedCount = 0;
     let firstFailureMessage: string | null = null;
 
-    type PreparedEntry = {
-      file: File;
-      pageOrder: number;
-      pageLabel: string;
-    };
+    const uploadSinglePage = async (idx: number) => {
+      const preparedFile = sortedFiles[idx];
+      const pageOrder = startingOrder + idx;
+      const pageLabel = `Page ${pageOrder}`;
 
-    const uploadBundle = async (bundle: PreparedEntry[]) => {
-      const res = await apiFetch<{
-        createdCount: number;
-        skippedCount: number;
-        rejectedFiles?: string[];
-      }>('/api/admin/textbooks/upload-bundle', {
-        method: 'POST',
-        retryOnTransient: true,
-        maxRetries: 3,
-        timeoutMs: 45_000,
-        buildBody: () => {
-          const fd = new FormData();
-          if (selectedSessionId) {
-            fd.append('sessionId', String(selectedSessionId));
-          }
-          if (selectedCourseId) {
-            fd.append('courseId', selectedCourseId);
-          }
-          fd.append('academicLevel', targetLevel);
-          fd.append('semesterNumber', String(targetSemester));
-          fd.append('bookTitle', cleanTitle);
-          fd.append('courseCode', cleanCourse);
-          fd.append(
-            'pageOrders',
-            JSON.stringify(bundle.map((b) => b.pageOrder))
+      const uploaded = await uploadMediaChunksToFirestore(
+        preparedFile,
+        'image',
+        selectedCourseId || ''
+      );
+
+      let extractedText = '';
+      if (preparedFile.size <= 2_400_000) {
+        try {
+          const imageBase64 = await blobToBase64(preparedFile);
+          const ocr = await apiFetch<{ extractedText: string }>(
+            '/api/admin/textbooks/extract',
+            {
+              method: 'POST',
+              timeoutMs: 30_000,
+              body: JSON.stringify({
+                imageBase64,
+                mimeType: uploaded.mimeType,
+                bookTitle: cleanTitle,
+                courseCode: cleanCourse,
+                pageLabel,
+              }),
+            }
           );
-          fd.append(
-            'pageLabels',
-            JSON.stringify(bundle.map((b) => b.pageLabel))
-          );
-          for (const entry of bundle) {
-            fd.append('images', entry.file, entry.file.name);
-          }
-          return fd;
-        },
-      });
-      savedCount += res.createdCount;
-      skippedCount += res.skippedCount;
-      if (res.rejectedFiles && res.rejectedFiles.length > 0 && !firstFailureMessage) {
-        firstFailureMessage = `Unsupported image format: ${res.rejectedFiles[0]}`;
+          extractedText = ocr.extractedText || '';
+        } catch {
+          // Optional auto-OCR can be reindexed later
+        }
       }
-    };
 
-    const uploadSingleChunked = async (entry: PreparedEntry) => {
-      const uploaded = await uploadMediaInChunks(entry.file, 'image');
-      await apiFetch('/api/admin/textbooks', {
-        method: 'POST',
-        retryOnTransient: true,
-        maxRetries: 2,
-        body: JSON.stringify({
-          sessionId: selectedSessionId || undefined,
-          courseId: selectedCourseId ? Number(selectedCourseId) : undefined,
-          academicLevel: targetLevel,
-          semesterNumber: targetSemester,
-          bookTitle: cleanTitle,
-          courseCode: cleanCourse,
-          pageOrder: entry.pageOrder,
-          pageLabel: entry.pageLabel,
-          uploadedFileName: uploaded.fileName,
-        }),
+      await createTextbookPageInFirestore({
+        sessionId: selectedSessionId || null,
+        courseId: selectedCourseId ? Number(selectedCourseId) : null,
+        academicLevel: targetLevel,
+        semesterNumber: targetSemester,
+        bookTitle: cleanTitle,
+        courseCode: cleanCourse,
+        pageOrder,
+        pageLabel,
+        fileName: uploaded.fileName,
+        mimeType: uploaded.mimeType,
+        fileSizeBytes: uploaded.sizeBytes,
+        extractedText,
       });
       savedCount += 1;
     };
 
     try {
-      const bundleQueue: PreparedEntry[] = [];
-      let bundleBytes = 0;
-
-      const flushBundle = async () => {
-        if (bundleQueue.length === 0) return;
-        const batch = bundleQueue.splice(0, bundleQueue.length);
-        bundleBytes = 0;
-        try {
-          await uploadBundle(batch);
-        } catch (bundleErr) {
-          const errMsg =
-            bundleErr instanceof Error ? bundleErr.message : 'Upload failed.';
-          if (/401|403|session/i.test(errMsg)) {
-            throw bundleErr;
-          }
-          for (const entry of batch) {
-            try {
-              await uploadSingleChunked(entry);
-            } catch (singleErr) {
-              skippedCount += 1;
-              if (!firstFailureMessage) {
-                firstFailureMessage =
-                  singleErr instanceof Error ? singleErr.message : errMsg;
-              }
+      let nextIdx = 0;
+      const workerCount = Math.min(3, sortedFiles.length);
+      const runWorker = async () => {
+        while (true) {
+          const idx = nextIdx++;
+          if (idx >= sortedFiles.length) return;
+          try {
+            await uploadSinglePage(idx);
+          } catch (err) {
+            skippedCount += 1;
+            if (!firstFailureMessage) {
+              firstFailureMessage =
+                err instanceof Error ? err.message : 'Upload failed.';
             }
+          } finally {
+            processedCount += 1;
+            setUploadProgress({ done: processedCount, total });
+            setUploadStatus(
+              `Uploading ${savedCount} / ${total} textbook page${total === 1 ? '' : 's'}...`
+            );
           }
         }
       };
 
-      for (let i = 0; i < sortedFiles.length; i++) {
-        const preparedFile = sortedFiles[i];
-        const pageOrder = startingOrder + i;
-
-        const entry: PreparedEntry = {
-          file: preparedFile,
-          pageOrder,
-          pageLabel: `Page ${pageOrder}`,
-        };
-
-        if (entry.file.size > MAX_BUNDLE_BYTES) {
-          setUploadStatus(
-            `Uploading page ${processedCount + 1} / ${total}...`
-          );
-          await flushBundle();
-          try {
-            await uploadSingleChunked(entry);
-          } catch (singleErr) {
-            skippedCount += 1;
-            if (!firstFailureMessage) {
-              firstFailureMessage =
-                singleErr instanceof Error ? singleErr.message : 'Upload failed.';
-            }
-          }
-        } else {
-          if (
-            bundleQueue.length >= MAX_BUNDLE_FILES ||
-            (bundleQueue.length > 0 && bundleBytes + entry.file.size > MAX_BUNDLE_BYTES)
-          ) {
-            setUploadStatus(
-              `Uploading ${savedCount} / ${total} textbook page${total === 1 ? '' : 's'}...`
-            );
-            await flushBundle();
-          }
-          bundleQueue.push(entry);
-          bundleBytes += entry.file.size;
-        }
-
-        processedCount += 1;
-        setUploadProgress({ done: processedCount, total });
-        setUploadStatus(
-          `Uploading ${savedCount} / ${total} textbook page${total === 1 ? '' : 's'}...`
-        );
-      }
-
-      setUploadStatus('Finishing textbook save...');
-      await flushBundle();
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
       if (savedCount === 0) {
         onError(
           firstFailureMessage ||
-            'Unable to upload textbook images. Please check your network connection and file formats.'
+            'Unable to upload textbook images. Please check your connection and file formats.'
         );
         return;
       }
@@ -611,7 +563,7 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
           ? ` (${skippedCount} file(s) skipped${firstFailureMessage ? `: ${firstFailureMessage}` : ''})`
           : '';
       onNotify(
-        `${savedCount} textbook page${savedCount === 1 ? '' : 's'} uploaded for "${cleanTitle}". AI background indexing is active.${skippedNote}`
+        `${savedCount} textbook page${savedCount === 1 ? '' : 's'} uploaded for "${cleanTitle}".${skippedNote}`
       );
     } catch (err) {
       const rawErr =
@@ -636,7 +588,7 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
   const handleDeletePage = async (id: number) => {
     onError(null);
     try {
-      await apiFetch(`/api/admin/textbooks/${id}`, { method: 'DELETE' });
+      await deleteTextbookPageInFirestore(id);
       if (previewItem?.id === id) setPreviewItem(null);
       await loadTextbooks();
       onNotify('Textbook page removed.');
@@ -648,10 +600,7 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
   const handleDeleteBook = async (title: string) => {
     onError(null);
     try {
-      const params = new URLSearchParams({ bookTitle: title });
-      await apiFetch(`/api/admin/textbooks/book?${params.toString()}`, {
-        method: 'DELETE',
-      });
+      await deleteTextbookBookInFirestore(title);
       setConfirmDeleteBook(null);
       await loadTextbooks();
       onNotify(`Removed all pages for "${title}".`);
@@ -660,11 +609,32 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
     }
   };
 
-  const handleReindex = async (id: number) => {
-    setReindexingId(id);
+  const handleReindex = async (item: TextbookImageItem) => {
+    setReindexingId(item.id);
     onError(null);
     try {
-      await apiFetch(`/api/admin/textbooks/${id}/reindex`, { method: 'POST' });
+      const { blob } = await downloadMediaBlobFromFirestore(
+        item.fileName,
+        item.mimeType || 'image/jpeg'
+      );
+      const imageBase64 = await blobToBase64(blob);
+      const res = await apiFetch<{ extractedText: string }>(
+        '/api/admin/textbooks/extract',
+        {
+          method: 'POST',
+          timeoutMs: 30_000,
+          body: JSON.stringify({
+            imageBase64,
+            mimeType: item.mimeType || 'image/jpeg',
+            bookTitle: item.bookTitle,
+            courseCode: item.courseCode,
+            pageLabel: item.pageLabel,
+          }),
+        }
+      );
+      if (res.extractedText) {
+        await updateTextbookExtractedTextInFirestore(item.id, res.extractedText);
+      }
       await loadTextbooks();
       onNotify('Textbook page indexed successfully.');
     } catch (err) {
@@ -995,7 +965,8 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
                           title={`Preview ${p.pageLabel}`}
                         >
                           <ProtectedTextbookImage
-                            textbookId={p.id}
+                            fileName={p.fileName}
+                            mimeType={p.mimeType}
                             alt={`${p.bookTitle} ${p.pageLabel}`}
                             className="w-100 h-100 object-cover"
                           />
@@ -1057,7 +1028,7 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
                         <button
                           type="button"
                           disabled={reindexingId === p.id || Boolean(p.imageMissing)}
-                          onClick={() => handleReindex(p.id)}
+                          onClick={() => handleReindex(p)}
                           className="btn btn-link p-1.5 text-[#6F4E37] dark:text-[#C9B29F] hover:text-[#5C3A21] dark:hover:text-[#D4A373] disabled:opacity-40"
                           title="Extract text now"
                         >
@@ -1139,7 +1110,8 @@ export const AdminTextbooksPanel: React.FC<AdminTextbooksPanelProps> = ({
               </div>
               <div className="overflow-auto p-3 text-center bg-[#FAF7F3] dark:bg-[#120B08]">
                 <ProtectedTextbookImage
-                  textbookId={previewItem.id}
+                  fileName={previewItem.fileName}
+                  mimeType={previewItem.mimeType}
                   alt={`${previewItem.bookTitle} ${previewItem.pageLabel}`}
                   className="mx-auto max-h-[72dvh] w-auto rounded-2 object-contain"
                 />

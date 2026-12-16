@@ -50,11 +50,14 @@ export interface LectureItem {
   videoSizeBytes?: number;
   hasAudio?: boolean;
   hasVideo?: boolean;
+  audioFileName?: string | null;
+  videoFileName?: string | null;
   allowOfflineDownload: boolean;
   locked: boolean;
   audioMissing?: boolean;
   videoMissing?: boolean;
   transcriptAvailable?: boolean;
+  transcriptText?: string;
   progress: LectureProgressInfo | null;
 }
 
@@ -69,6 +72,7 @@ export interface PdfMaterialItem {
   courseTitle?: string;
   title: string;
   category: string;
+  fileName?: string | null;
   fileSizeBytes: number;
   locked: boolean;
 }
@@ -163,6 +167,7 @@ export interface SemesterBlock {
 
 export interface PaymentRecord {
   id: number;
+  userUid?: string;
   userId: number;
   sessionId: number;
   courseId?: number | null;
@@ -235,6 +240,7 @@ export interface AdminOverviewPayload {
     totalTextbookPages?: number;
     totalCbtExams?: number;
     transcribedLecturesCount?: number;
+    revenueResetAt?: string | null;
   };
   currentSession: AcademicSession;
   sessions: AcademicSession[];

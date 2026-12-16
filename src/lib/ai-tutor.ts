@@ -1,15 +1,4 @@
-import fs from 'fs';
 import { ThinkingLevel } from '@google/genai';
-import { asc, desc, eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import {
-  academicSessions,
-  aiChatMessages,
-  courses,
-  lectures,
-  pdfMaterials,
-  textbookImages,
-} from '../db/schema.ts';
 import type { AiTextbookCitation, AiWebSource } from '../types.ts';
 import {
   GEMINI_FAST_CHAT_MODEL,
@@ -18,13 +7,6 @@ import {
   getGeminiClient,
   isGeminiConfigured,
 } from './gemini-client.ts';
-import { ensureLectureTranscribed } from './lecture-transcriber.ts';
-import {
-  detectImageMimeFromBuffer,
-  isGeminiSupportedImageMime,
-  readMediaBufferFromDb,
-  resolveImagePath,
-} from './media-storage.ts';
 
 const EDUCATIONAL_REFUSAL_TEXT =
   'This is an educational AI. I cannot answer questions that are harmful, inappropriate, or non-educative. Please ask me about your studies, general knowledge, or constructive news topics.';
@@ -82,11 +64,39 @@ function needsLiveWebVerification(message: string): boolean {
   );
 }
 
-function isCasualGreeting(message: string): boolean {
-  const trimmed = message.trim().toLowerCase().replace(/[!?.]+$/g, '');
-  return /^(hi|hello|hey|good morning|good afternoon|good evening|how are you|thanks|thank you|ok|okay|cool|great|bye|goodbye)$/.test(
-    trimmed
-  );
+function detectImageMimeFromBuffer(buffer: Buffer, fallbackMime?: string): string {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (
+    buffer.length >= 6 &&
+    (buffer.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+      buffer.subarray(0, 6).toString('ascii') === 'GIF89a')
+  ) {
+    return 'image/gif';
+  }
+  const normalized = (fallbackMime || 'image/jpeg').trim().toLowerCase();
+  if (normalized === 'image/jpg') return 'image/jpeg';
+  if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(normalized)) {
+    return normalized;
+  }
+  return 'image/jpeg';
 }
 
 interface ParsedNewsItem {
@@ -104,7 +114,7 @@ const newsRssCache = new Map<
 
 async function fetchRssFeed(url: string): Promise<ParsedNewsItem[]> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 1100);
+  const timeout = setTimeout(() => controller.abort(), 1400);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
@@ -215,27 +225,6 @@ async function fetchLiveNewsContext(query: string): Promise<{
   return data;
 }
 
-export async function loadTextbookImageBytes(
-  fileName: string,
-  fallbackMime: string
-): Promise<{ buffer: Buffer; mimeType: string } | null> {
-  const fromDb = await readMediaBufferFromDb(fileName);
-  if (fromDb && fromDb.buffer.length > 0) {
-    return {
-      buffer: fromDb.buffer,
-      mimeType: fromDb.mimeType || fallbackMime || 'image/jpeg',
-    };
-  }
-  const diskPath = resolveImagePath(fileName);
-  if (fs.existsSync(diskPath)) {
-    return {
-      buffer: fs.readFileSync(diskPath),
-      mimeType: fallbackMime || 'image/jpeg',
-    };
-  }
-  return null;
-}
-
 export async function extractTextbookImageContent(
   buffer: Buffer,
   mimeType: string,
@@ -247,7 +236,6 @@ export async function extractTextbookImageContent(
 ): Promise<string> {
   if (!isGeminiConfigured() || buffer.length === 0) return '';
   const trueMime = detectImageMimeFromBuffer(buffer, mimeType);
-  if (!isGeminiSupportedImageMime(trueMime)) return '';
   try {
     const ai = getGeminiClient();
     const response = await generateContentWithRetry(ai, {
@@ -258,7 +246,7 @@ export async function extractTextbookImageContent(
           parts: [
             {
               inlineData: {
-                mimeType: trueMime === 'image/jpg' ? 'image/jpeg' : trueMime,
+                mimeType: trueMime,
                 data: buffer.toString('base64'),
               },
             },
@@ -283,275 +271,112 @@ export async function extractTextbookImageContent(
   }
 }
 
-export interface GenerateAiTutorInput {
-  userId: number;
+export interface StatelessAiTutorInput {
+  message: string;
   studentName: string;
   studentLevel: string;
-  sessionId: number | null;
-  semesterNumber?: number | null;
-  courseId?: number | null;
-  message: string;
+  scopeSemester?: number;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  coursesSummary: string;
+  lectureExcerpts: Array<{
+    id: number;
+    courseCode: string;
+    topicTitle: string;
+    academicLevel: string;
+    text: string;
+  }>;
+  textbookExcerpts: Array<{
+    id: number;
+    bookTitle: string;
+    courseCode: string;
+    pageLabel: string;
+    academicLevel: string;
+    text: string;
+  }>;
 }
 
-export interface GenerateAiTutorResult {
-  replyText: string;
+export interface StatelessAiTutorResult {
+  content: string;
   citations: AiTextbookCitation[];
   webSources: AiWebSource[];
   refused: boolean;
 }
 
 let searchGroundingCooldownUntil = 0;
-let backgroundCourseIndexRunning = false;
-
-function scheduleBackgroundCourseIndexing(
-  pendingBooks: Array<{
-    id: number;
-    fileName: string;
-    mimeType: string;
-    bookTitle: string;
-    courseCode: string;
-    pageLabel: string;
-  }>,
-  pendingLectures: Array<{
-    id: number;
-    courseCode: string;
-    topicTitle: string;
-    description: string;
-    audioFileName: string | null;
-    audioMimeType: string;
-    transcriptText: string;
-  }>
-) {
-  if (
-    backgroundCourseIndexRunning ||
-    !isGeminiConfigured() ||
-    (pendingBooks.length === 0 && pendingLectures.length === 0)
-  ) {
-    return;
-  }
-  backgroundCourseIndexRunning = true;
-  setImmediate(() => {
-    void (async () => {
-      try {
-        for (const row of pendingBooks.slice(0, 3)) {
-          const loaded = await loadTextbookImageBytes(row.fileName, row.mimeType);
-          if (loaded) {
-            const extracted = await extractTextbookImageContent(
-              loaded.buffer,
-              loaded.mimeType,
-              {
-                bookTitle: row.bookTitle,
-                courseCode: row.courseCode,
-                pageLabel: row.pageLabel,
-              }
-            );
-            if (extracted) {
-              await db
-                .update(textbookImages)
-                .set({ extractedText: extracted })
-                .where(eq(textbookImages.id, row.id));
-            }
-          }
-        }
-        for (const lec of pendingLectures.slice(0, 1)) {
-          await ensureLectureTranscribed(lec);
-        }
-      } catch (err) {
-        console.warn('Background course indexing warning:', err);
-      } finally {
-        backgroundCourseIndexRunning = false;
-      }
-    })();
-  });
-}
 
 async function generateTutorContentWithSearchFallback(
   ai: ReturnType<typeof getGeminiClient>,
   contents: Array<{
     role: 'user' | 'model';
-    parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>;
+    parts: Array<{ text?: string }>;
   }>,
   systemInstruction: string,
   useGoogleSearch: boolean
 ) {
-  const hasInlineImages = contents.some((c) =>
-    c.parts.some((p) => Boolean(p.inlineData))
-  );
-  const stripInlineImages = () =>
-    contents.map((c) => ({
-      ...c,
-      parts: c.parts.filter((p) => !p.inlineData),
-    }));
-
-  const runWithOptionalSearch = async (targetContents: typeof contents) => {
-    const now = Date.now();
-    if (useGoogleSearch && now >= searchGroundingCooldownUntil) {
-      try {
-        return await generateContentWithRetry(ai, {
-          model: GEMINI_FAST_CHAT_MODEL,
-          contents: targetContents,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            tools: [{ googleSearch: {} }],
-          },
-        });
-      } catch (err) {
-        const status = (err as { status?: number })?.status;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (
-          status === 429 ||
-          status === 400 ||
-          status === 403 ||
-          /RESOURCE_EXHAUSTED|quota|grounding|search/i.test(msg)
-        ) {
-          searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
-        } else {
-          throw err;
-        }
-      }
-    }
-
+  const now = Date.now();
+  if (useGoogleSearch && now >= searchGroundingCooldownUntil) {
     try {
       return await generateContentWithRetry(ai, {
         model: GEMINI_FAST_CHAT_MODEL,
-        contents: targetContents,
+        contents,
         config: {
           systemInstruction,
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          tools: [{ googleSearch: {} }],
         },
       });
     } catch (err) {
+      const status = (err as { status?: number })?.status;
       const msg = err instanceof Error ? err.message : String(err);
-      if (/thinking/i.test(msg)) {
-        return await generateContentWithRetry(ai, {
-          model: GEMINI_FAST_CHAT_MODEL,
-          contents: targetContents,
-          config: {
-            systemInstruction,
-          },
-        });
+      if (
+        status === 429 ||
+        status === 400 ||
+        status === 403 ||
+        /RESOURCE_EXHAUSTED|quota|grounding|search/i.test(msg)
+      ) {
+        searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
+      } else {
+        throw err;
       }
-      throw err;
     }
-  };
+  }
 
   try {
-    return await runWithOptionalSearch(contents);
+    return await generateContentWithRetry(ai, {
+      model: GEMINI_FAST_CHAT_MODEL,
+      contents,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
+    });
   } catch (err) {
-    if (!hasInlineImages) throw err;
-    console.warn('AI tutor visual attachment fallback to text-only context:', err);
-    return await runWithOptionalSearch(stripInlineImages());
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/thinking/i.test(msg)) {
+      return await generateContentWithRetry(ai, {
+        model: GEMINI_FAST_CHAT_MODEL,
+        contents,
+        config: {
+          systemInstruction,
+        },
+      });
+    }
+    throw err;
   }
 }
 
-export async function generateAiTutorReply(
-  input: GenerateAiTutorInput
-): Promise<GenerateAiTutorResult> {
+export async function generateAiTutorReplyStateless(
+  input: StatelessAiTutorInput
+): Promise<StatelessAiTutorResult> {
   const ai = getGeminiClient();
 
   const wantsNews = isNewsOrCurrentAffairsQuery(input.message);
   const explicitWebQuery = needsLiveWebVerification(input.message);
 
-  // Run live news fetch and all DB metadata lookups in parallel for minimum latency
-  const newsPromise =
+  const liveNews =
     wantsNews || explicitWebQuery
-      ? fetchLiveNewsContext(input.message)
-      : Promise.resolve({ newsSummaryText: '', sources: [] as AiWebSource[] });
-
-  const [allTextbookRows, activeSessRows, allCourseRows, allLectureRows, allPdfRows] =
-    await Promise.all([
-      db
-        .select({
-          id: textbookImages.id,
-          sessionId: textbookImages.sessionId,
-          courseId: textbookImages.courseId,
-          academicLevel: textbookImages.academicLevel,
-          semesterNumber: textbookImages.semesterNumber,
-          bookTitle: textbookImages.bookTitle,
-          courseCode: textbookImages.courseCode,
-          pageOrder: textbookImages.pageOrder,
-          pageLabel: textbookImages.pageLabel,
-          fileName: textbookImages.fileName,
-          mimeType: textbookImages.mimeType,
-          extractedText: textbookImages.extractedText,
-        })
-        .from(textbookImages)
-        .orderBy(
-          asc(textbookImages.bookTitle),
-          asc(textbookImages.pageOrder),
-          asc(textbookImages.id)
-        ),
-      input.sessionId
-        ? Promise.resolve([] as Array<{ id: number }>)
-        : db
-            .select({ id: academicSessions.id })
-            .from(academicSessions)
-            .orderBy(desc(academicSessions.isCurrent), desc(academicSessions.id))
-            .limit(1),
-      db
-        .select({
-          id: courses.id,
-          sessionId: courses.sessionId,
-          academicLevel: courses.academicLevel,
-          courseCode: courses.courseCode,
-          title: courses.title,
-          description: courses.description,
-        })
-        .from(courses)
-        .orderBy(asc(courses.academicLevel), asc(courses.sortOrder), asc(courses.id)),
-      db
-        .select({
-          id: lectures.id,
-          sessionId: lectures.sessionId,
-          courseId: lectures.courseId,
-          academicLevel: lectures.academicLevel,
-          semesterNumber: lectures.semesterNumber,
-          topicOrder: lectures.topicOrder,
-          courseCode: lectures.courseCode,
-          topicTitle: lectures.topicTitle,
-          description: lectures.description,
-          audioFileName: lectures.audioFileName,
-          audioMimeType: lectures.audioMimeType,
-          transcriptText: lectures.transcriptText,
-        })
-        .from(lectures)
-        .orderBy(
-          asc(lectures.academicLevel),
-          asc(lectures.semesterNumber),
-          asc(lectures.topicOrder),
-          asc(lectures.id)
-        ),
-      db
-        .select({
-          sessionId: pdfMaterials.sessionId,
-          courseId: pdfMaterials.courseId,
-          academicLevel: pdfMaterials.academicLevel,
-          semesterNumber: pdfMaterials.semesterNumber,
-          title: pdfMaterials.title,
-          category: pdfMaterials.category,
-        })
-        .from(pdfMaterials)
-        .orderBy(asc(pdfMaterials.academicLevel), asc(pdfMaterials.semesterNumber)),
-    ]);
-
-  const effectiveSessionId = input.sessionId ?? activeSessRows[0]?.id ?? null;
-
-  const sessionLectures = effectiveSessionId
-    ? allLectureRows.filter((l) => l.sessionId === effectiveSessionId)
-    : allLectureRows;
-  const hasUploadedInSession = sessionLectures.some(
-    (l) => Boolean(l.audioFileName) && !l.audioFileName!.startsWith('seed_')
-  );
-  const lectureRows =
-    sessionLectures.length > 0 && (hasUploadedInSession || !effectiveSessionId)
-      ? sessionLectures
-      : allLectureRows;
-
-  const pdfRows = effectiveSessionId
-    ? allPdfRows.filter((p) => p.sessionId === effectiveSessionId)
-    : allPdfRows;
+      ? await fetchLiveNewsContext(input.message)
+      : { newsSummaryText: '', sources: [] as AiWebSource[] };
 
   const queryContext = [
     input.message,
@@ -562,151 +387,32 @@ export async function generateAiTutorReply(
   ].join(' ');
   const terms = extractSearchTerms(queryContext);
 
-  const scoredPages = allTextbookRows.map((row) => {
+  const scoredPages = (input.textbookExcerpts || []).map((row) => {
     let score = 0;
-    let termHits = 0;
-    const haystack = `${row.bookTitle} ${row.courseCode} ${row.pageLabel} ${row.extractedText}`.toLowerCase();
+    const haystack = `${row.bookTitle} ${row.courseCode} ${row.pageLabel} ${row.text}`.toLowerCase();
     for (const term of terms) {
-      if (haystack.includes(term)) {
-        termHits += 1;
-        score += 2;
-      }
+      if (haystack.includes(term)) score += 2;
     }
-    if (
-      row.academicLevel === input.studentLevel ||
-      row.academicLevel === 'All Levels'
-    ) {
+    if (row.academicLevel === input.studentLevel || row.academicLevel === 'All Levels') {
       score += 1;
     }
-    if (input.courseId && row.courseId === input.courseId) {
-      score += 3;
-    } else if (
-      input.semesterNumber &&
-      (row.semesterNumber === input.semesterNumber || row.semesterNumber === 0)
-    ) {
-      score += 1;
-    }
-    return { row, score, termHits };
+    return { row, score };
   });
+  scoredPages.sort((a, b) => b.score - a.score);
+  const topPages = scoredPages.slice(0, 6).map((s) => s.row);
 
-  scoredPages.sort((a, b) => b.score - a.score || a.row.id - b.row.id);
-
-  const topTextPages = scoredPages.slice(0, 5);
-  // Only load image bytes if a matching/top page lacks extractedText and it's not a news query
-  const candidateVisualPages =
-    !wantsNews && !isCasualGreeting(input.message) && terms.length > 0
-      ? scoredPages
-          .filter((s) => !s.row.extractedText.trim() && (s.termHits > 0 || scoredPages[0]?.score <= 2))
-          .slice(0, 2)
-          .map((s) => s.row)
-      : [];
-
-  const attachedVisualPages = (
-    await Promise.all(
-      candidateVisualPages.map(async (row) => {
-        const loaded = await loadTextbookImageBytes(row.fileName, row.mimeType);
-        if (loaded && loaded.buffer.length > 0 && loaded.buffer.length <= 1_800_000) {
-          return {
-            row,
-            buffer: loaded.buffer,
-            mimeType: loaded.mimeType,
-          };
-        }
-        return null;
-      })
-    )
-  ).filter(
-    (
-      item
-    ): item is {
-      row: (typeof allTextbookRows)[number];
-      buffer: Buffer;
-      mimeType: string;
-    } => Boolean(item)
-  );
-
-  const relevantLectures = lectureRows.filter((l) => {
-    if (input.studentLevel === 'Admin') return true;
-    if (input.studentLevel === 'Graduated') return l.academicLevel === '400 Level';
-    return l.academicLevel === input.studentLevel;
-  });
-
-  const candidateLectures = relevantLectures;
-  const scoredLectures = candidateLectures.map((l) => {
+  const scoredLectures = (input.lectureExcerpts || []).map((lec) => {
     let score = 0;
-    let termHits = 0;
-    const haystack = `${l.courseCode} ${l.topicTitle} ${l.description} ${l.transcriptText}`.toLowerCase();
+    const haystack = `${lec.courseCode} ${lec.topicTitle} ${lec.text}`.toLowerCase();
     for (const term of terms) {
-      if (haystack.includes(term)) {
-        termHits += 1;
-        score += 2;
-      }
+      if (haystack.includes(term)) score += 2;
     }
-    if (effectiveSessionId && l.sessionId === effectiveSessionId) score += 2;
-    if (input.courseId && l.courseId === input.courseId) score += 3;
-    if (l.academicLevel === input.studentLevel) score += 2;
-    if (input.semesterNumber && l.semesterNumber === input.semesterNumber) score += 1;
-    if (l.audioFileName && !l.audioFileName.startsWith('seed_')) score += 2;
-    if (l.transcriptText.trim()) score += 1;
-    return { row: l, score, termHits };
+    if (lec.academicLevel === input.studentLevel) score += 1;
+    return { row: lec, score };
   });
-  scoredLectures.sort((a, b) => b.score - a.score || a.row.topicOrder - b.row.topicOrder);
+  scoredLectures.sort((a, b) => b.score - a.score);
+  const topLectures = scoredLectures.slice(0, 5).map((s) => s.row);
 
-  // Trigger non-blocking background OCR / audio transcription so future turns stay fast
-  const unindexedBooks = allTextbookRows.filter((r) => !r.extractedText.trim());
-  const unindexedLectures = scoredLectures
-    .map((s) => s.row)
-    .filter(
-      (l) =>
-        Boolean(l.audioFileName) &&
-        !l.audioFileName!.startsWith('seed_') &&
-        !l.transcriptText.trim()
-    );
-  scheduleBackgroundCourseIndexing(unindexedBooks, unindexedLectures);
-
-  const topAudioLectures = scoredLectures.slice(0, 4);
-  const hasRealCourseContext =
-    allTextbookRows.length > 0 ||
-    topAudioLectures.some((item) => item.row.transcriptText.trim().length > 0);
-
-  const textbookTextSection =
-    topTextPages.length > 0
-      ? topTextPages
-          .map(({ row }) => {
-            const excerpt = row.extractedText.trim()
-              ? row.extractedText.trim().slice(0, 1200)
-              : '(Visual textbook page attached)';
-            return `${row.bookTitle} (${row.courseCode}, ${row.pageLabel}):\n${excerpt}`;
-          })
-          .join('\n\n---\n\n')
-      : '';
-
-  const lectureContextText =
-    topAudioLectures.length > 0
-      ? topAudioLectures
-          .map(({ row: l }) => {
-            const spoken = l.transcriptText.trim()
-              ? `\n${l.transcriptText.trim().slice(0, 1400)}`
-              : '';
-            return `${l.courseCode} — ${l.topicTitle}${l.description ? `: ${l.description}` : ''}${spoken}`;
-          })
-          .join('\n\n---\n\n')
-      : '';
-
-  const relevantPdfs = pdfRows.filter((p) => {
-    if (input.studentLevel === 'Admin') return true;
-    if (input.studentLevel === 'Graduated') return p.academicLevel === '400 Level';
-    return p.academicLevel === input.studentLevel;
-  });
-  const pdfContextText =
-    relevantPdfs.length > 0
-      ? relevantPdfs
-          .slice(0, 12)
-          .map((p) => `- ${p.title} (${p.category})`)
-          .join('\n')
-      : '';
-
-  const liveNews = await newsPromise;
   const todayStr = new Date().toLocaleDateString('en-NG', {
     weekday: 'long',
     year: 'numeric',
@@ -714,7 +420,6 @@ export async function generateAiTutorReply(
     day: 'numeric',
   });
 
-  // Skip external search grounding when live Google News RSS already provided headlines or for standard academic queries
   const useLiveSearch = explicitWebQuery && !liveNews.newsSummaryText;
 
   const systemInstruction = `You are a highly intelligent, warm, articulate Public Administration Educational AI Assistant chatting with ${input.studentName} (${input.studentLevel}).
@@ -738,71 +443,44 @@ CORE CAPABILITIES & RULES:
    - If the user asks about ANYTHING bad, evil, harmful, violent, illegal, hateful, sexually explicit, dangerous, self-harm, profanity/harassment, cyber-exploits, cheating schemes, or toxic/non-educative junk, you MUST REFUSE.
    - Your refusal MUST begin with the exact sentence: "This is an educational AI." followed by a polite 1-2 sentence explanation that you only help with learning, constructive topics, and positive news/general knowledge.`;
 
-  const levelCourses = allCourseRows.filter(
-    (c) =>
-      (!effectiveSessionId || c.sessionId === effectiveSessionId) &&
-      (input.studentLevel === 'Admin' ||
-        (input.studentLevel === 'Graduated'
-          ? c.academicLevel === '400 Level'
-          : c.academicLevel === input.studentLevel))
-  );
-
   const contextLines: string[] = [];
   if (liveNews.newsSummaryText) {
     contextLines.push(
       `=== LIVE CURRENT NEWS HEADLINES (${todayStr}) ===\n${liveNews.newsSummaryText}`
     );
   }
-  if (levelCourses.length > 0) {
+  if (input.coursesSummary?.trim()) {
+    contextLines.push(`=== AVAILABLE LEVEL COURSES ===\n${input.coursesSummary.trim()}`);
+  }
+  if (topLectures.length > 0) {
     contextLines.push(
-      `=== AVAILABLE LEVEL COURSES ===\n${levelCourses
-        .slice(0, 16)
-        .map((c) => `- ${c.courseCode}: ${c.title}${c.description ? ` (${c.description})` : ''}`)
-        .join('\n')}`
+      `=== COURSE LECTURE NOTES ===\n${topLectures
+        .map((l) => `${l.courseCode} — ${l.topicTitle}:\n${l.text.slice(0, 1200)}`)
+        .join('\n\n---\n\n')}`
     );
   }
-  if (hasRealCourseContext) {
-    if (lectureContextText) {
-      contextLines.push(`=== COURSE LECTURE NOTES ===\n${lectureContextText}`);
-    }
-    if (textbookTextSection) {
-      contextLines.push(`=== COURSE TEXTBOOK MATERIAL ===\n${textbookTextSection}`);
-    }
-  }
-  if (pdfContextText) {
-    contextLines.push(`=== COURSE STUDY TOPICS ===\n${pdfContextText}`);
+  if (topPages.length > 0) {
+    contextLines.push(
+      `=== COURSE TEXTBOOK MATERIAL ===\n${topPages
+        .map((b) => `${b.bookTitle} (${b.courseCode}, ${b.pageLabel}):\n${b.text.slice(0, 1200)}`)
+        .join('\n\n---\n\n')}`
+    );
   }
 
   const contents: Array<{
     role: 'user' | 'model';
-    parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>;
+    parts: Array<{ text?: string }>;
   }> = [];
 
-  if (contextLines.length > 0 || attachedVisualPages.length > 0) {
-    const contextParts: Array<{
-      text?: string;
-      inlineData?: { mimeType: string; data: string };
-    }> = [
-      {
-        text:
-          contextLines.length > 0
-            ? `Background reference context (use naturally without quoting system headers):\n\n${contextLines.join('\n\n')}`
-            : 'Background reference pages attached.',
-      },
-    ];
-
-    for (const item of attachedVisualPages) {
-      const trueMime = detectImageMimeFromBuffer(item.buffer, item.mimeType);
-      if (!isGeminiSupportedImageMime(trueMime)) continue;
-      contextParts.push({
-        inlineData: {
-          mimeType: trueMime === 'image/jpg' ? 'image/jpeg' : trueMime,
-          data: item.buffer.toString('base64'),
+  if (contextLines.length > 0) {
+    contents.push({
+      role: 'user',
+      parts: [
+        {
+          text: `Background reference context (use naturally without quoting system headers):\n\n${contextLines.join('\n\n')}`,
         },
-      });
-    }
-
-    contents.push({ role: 'user', parts: contextParts });
+      ],
+    });
     contents.push({
       role: 'model',
       parts: [
@@ -813,8 +491,8 @@ CORE CAPABILITIES & RULES:
     });
   }
 
-  for (const turn of input.history.slice(-6)) {
-    if (!turn.content.trim()) continue;
+  for (const turn of (input.history || []).slice(-6)) {
+    if (!turn.content?.trim()) continue;
     contents.push({
       role: turn.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: turn.content.trim() }],
@@ -849,27 +527,23 @@ CORE CAPABILITIES & RULES:
     !rawReply
   ) {
     return {
-      replyText: EDUCATIONAL_REFUSAL_TEXT,
+      content: EDUCATIONAL_REFUSAL_TEXT,
       citations: [],
       webSources: [],
       refused: true,
     };
   }
 
-  const refused = rawReply
-    .toLowerCase()
-    .startsWith('this is an educational ai');
-
+  const refused = rawReply.toLowerCase().startsWith('this is an educational ai');
   if (refused) {
     return {
-      replyText: rawReply,
+      content: rawReply,
       citations: [],
       webSources: [],
       refused: true,
     };
   }
 
-  // Merge grounded search links + live RSS news sources only for news/web queries
   const webSourcesMap = new Map<string, AiWebSource>();
   const groundingChunks =
     response.candidates?.[0]?.groundingMetadata?.groundingChunks;
@@ -889,43 +563,11 @@ CORE CAPABILITIES & RULES:
       webSourcesMap.set(src.uri, src);
     }
   }
-  const webSources = Array.from(webSourcesMap.values()).slice(0, 5);
 
   return {
-    replyText: rawReply,
+    content: rawReply,
     citations: [],
-    webSources,
+    webSources: Array.from(webSourcesMap.values()).slice(0, 5),
     refused: false,
   };
-}
-
-export async function getStudentChatHistory(
-  userId: number,
-  limit = 40
-) {
-  const rows = await db
-    .select()
-    .from(aiChatMessages)
-    .where(eq(aiChatMessages.userId, userId))
-    .orderBy(desc(aiChatMessages.id))
-    .limit(limit);
-
-  return rows.reverse().map((r) => ({
-    id: r.id,
-    role: r.role as 'user' | 'assistant',
-    content: r.content,
-    citations: safeParseJsonArray<AiTextbookCitation>(r.citationsJson),
-    webSources: safeParseJsonArray<AiWebSource>(r.webSourcesJson),
-    refused: r.refused,
-    createdAt: r.createdAt.toISOString(),
-  }));
-}
-
-function safeParseJsonArray<T>(raw: string): T[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
-  }
 }

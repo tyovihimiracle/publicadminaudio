@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { ChevronLeft, Download, ExternalLink, FileText, X } from 'lucide-react';
 import { useDevicePlatform } from '../hooks/useDevicePlatform';
-import { fetchProtectedBlob } from '../lib/api';
+import { resolvePdfBlob } from '../lib/firestoreDb';
 import { formatBytes } from '../lib/offlineAudioVault';
 import type { PdfMaterialItem } from '../types';
 
@@ -26,7 +26,7 @@ export const PdfReaderModal: React.FC<PdfReaderModalProps> = ({
 
     async function loadPdf() {
       try {
-        const { blob } = await fetchProtectedBlob(`/api/pdfs/${pdf.id}/file`);
+        const { blob } = await resolvePdfBlob(pdf);
         if (!active) return;
         createdUrl = URL.createObjectURL(
           new Blob([blob], { type: 'application/pdf' })

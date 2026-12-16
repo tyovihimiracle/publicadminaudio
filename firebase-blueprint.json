@@ -1,0 +1,410 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Explicit administrator privilege registry keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Registered student or administrator profile with academic level and onboarding status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["student", "admin"] },
+        "academicLevel": { "type": "string", "enum": ["100 Level", "200 Level", "300 Level", "400 Level", "Graduated"] },
+        "currentSessionId": { "type": "integer" },
+        "needsOnboarding": { "type": "boolean" },
+        "termsAcceptedVersion": { "type": "string", "maxLength": 40 },
+        "termsAcceptedAt": { "type": "string", "format": "date-time" },
+        "whatsappConfirmed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "uid",
+        "fullName",
+        "email",
+        "role",
+        "academicLevel",
+        "needsOnboarding",
+        "whatsappConfirmed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AcademicSession": {
+      "title": "AcademicSession",
+      "description": "University academic session (e.g. 2026/2027).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "isCurrent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "isCurrent", "createdAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Individual Public Administration course unlocked per course payment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "sessionId": { "type": "integer" },
+        "academicLevel": { "type": "string", "enum": ["100 Level", "200 Level", "300 Level", "400 Level"] },
+        "semesterNumber": { "type": "integer" },
+        "courseCode": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "priceNgn": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "academicLevel",
+        "semesterNumber",
+        "courseCode",
+        "title",
+        "description",
+        "priceNgn",
+        "isActive",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Lecture": {
+      "title": "Lecture",
+      "description": "Audio and/or video lecture inside a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "sessionId": { "type": "integer" },
+        "courseId": { "type": "integer" },
+        "academicLevel": { "type": "string", "enum": ["100 Level", "200 Level", "300 Level", "400 Level"] },
+        "semesterNumber": { "type": "integer" },
+        "topicOrder": { "type": "integer" },
+        "courseCode": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "topicTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "durationSeconds": { "type": "integer" },
+        "audioFileName": { "type": "string", "maxLength": 180 },
+        "audioMimeType": { "type": "string", "maxLength": 80 },
+        "audioSizeBytes": { "type": "integer" },
+        "videoFileName": { "type": "string", "maxLength": 180 },
+        "videoMimeType": { "type": "string", "maxLength": 80 },
+        "videoSizeBytes": { "type": "integer" },
+        "allowOfflineDownload": { "type": "boolean" },
+        "transcriptText": { "type": "string", "maxLength": 40000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "courseId",
+        "academicLevel",
+        "semesterNumber",
+        "topicOrder",
+        "courseCode",
+        "topicTitle",
+        "description",
+        "durationSeconds",
+        "audioMimeType",
+        "audioSizeBytes",
+        "videoMimeType",
+        "videoSizeBytes",
+        "allowOfflineDownload",
+        "transcriptText",
+        "createdAt"
+      ]
+    },
+    "PdfMaterial": {
+      "title": "PdfMaterial",
+      "description": "Downloadable and readable PDF lecture note attached to a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "sessionId": { "type": "integer" },
+        "courseId": { "type": "integer" },
+        "academicLevel": { "type": "string", "enum": ["100 Level", "200 Level", "300 Level", "400 Level"] },
+        "semesterNumber": { "type": "integer" },
+        "lectureId": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "fileSizeBytes": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "courseId",
+        "academicLevel",
+        "semesterNumber",
+        "title",
+        "category",
+        "fileName",
+        "fileSizeBytes",
+        "createdAt"
+      ]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Per-course payment record keyed by Paystack or Admin Grant reference.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "integer" },
+        "studentName": { "type": "string", "maxLength": 160 },
+        "studentEmail": { "type": "string", "maxLength": 254 },
+        "sessionId": { "type": "integer" },
+        "courseId": { "type": "integer" },
+        "courseDocId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseCode": { "type": "string", "maxLength": 32 },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "academicLevel": { "type": "string", "enum": ["100 Level", "200 Level", "300 Level", "400 Level", "Graduated"] },
+        "semesterNumber": { "type": "integer" },
+        "amountNgn": { "type": "integer" },
+        "reference": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "enum": ["Paystack", "Admin Grant"] },
+        "status": { "type": "string", "enum": ["pending", "verified", "failed"] },
+        "noRefundAcceptedAt": { "type": "string", "format": "date-time" },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userUid",
+        "userId",
+        "studentName",
+        "studentEmail",
+        "sessionId",
+        "courseId",
+        "courseDocId",
+        "courseCode",
+        "courseTitle",
+        "academicLevel",
+        "semesterNumber",
+        "amountNgn",
+        "reference",
+        "provider",
+        "status",
+        "createdAt"
+      ]
+    },
+    "CourseAccess": {
+      "title": "CourseAccess",
+      "description": "Deterministic entitlement record unlocking a course for a specific user.",
+      "type": "object",
+      "properties": {
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "integer" },
+        "courseId": { "type": "integer" },
+        "courseDocId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "integer" },
+        "paymentReference": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userUid", "userId", "courseId", "courseDocId", "sessionId", "paymentReference", "grantedAt"]
+    },
+    "LectureProgress": {
+      "title": "LectureProgress",
+      "description": "Per-student playback resume position and completion status for a lecture.",
+      "type": "object",
+      "properties": {
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "integer" },
+        "lectureId": { "type": "integer" },
+        "lectureDocId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "positionSeconds": { "type": "integer" },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "completed"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userUid", "userId", "lectureId", "lectureDocId", "positionSeconds", "status", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Student alert for payments, promotions, or admin broadcasts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "type": { "type": "string", "enum": ["promotion", "graduation", "semester_active", "course_active", "payment", "info"] },
+        "ctaLabel": { "type": "string", "maxLength": 80 },
+        "targetLevel": { "type": "string", "maxLength": 40 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userUid", "userId", "title", "message", "type", "isRead", "createdAt"]
+    },
+    "AppSetting": {
+      "title": "AppSetting",
+      "description": "Administrative platform settings (revenue reset timestamp, initial seed marker).",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "value": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "value", "updatedAt"]
+    },
+    "TextbookImage": {
+      "title": "TextbookImage",
+      "description": "Indexed textbook page image metadata and OCR extracted content for AI Study Tutor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "sessionId": { "type": "integer" },
+        "courseId": { "type": "integer" },
+        "academicLevel": { "type": "string", "enum": ["All Levels", "100 Level", "200 Level", "300 Level", "400 Level"] },
+        "semesterNumber": { "type": "integer" },
+        "bookTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "courseCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "pageOrder": { "type": "integer" },
+        "pageLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "fileSizeBytes": { "type": "integer" },
+        "extractedText": { "type": "string", "maxLength": 30000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "academicLevel",
+        "semesterNumber",
+        "bookTitle",
+        "courseCode",
+        "pageOrder",
+        "pageLabel",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "extractedText",
+        "createdAt"
+      ]
+    },
+    "AiChatMessage": {
+      "title": "AiChatMessage",
+      "description": "AI Study Tutor conversation message belonging to a specific user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "integer" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 12000 },
+        "scopeLevel": { "type": "string", "maxLength": 40 },
+        "scopeSemester": { "type": "integer" },
+        "citations": { "type": "array" },
+        "webSources": { "type": "array" },
+        "refused": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userUid", "userId", "role", "content", "citations", "webSources", "refused", "createdAt"]
+    },
+    "MediaChunk": {
+      "title": "MediaChunk",
+      "description": "Chunked binary asset stored in Firestore under 1 MiB document limits.",
+      "type": "object",
+      "properties": {
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "courseDocId": { "type": "string", "maxLength": 64 },
+        "kind": { "type": "string", "enum": ["audio", "video", "pdf", "image"] },
+        "chunkIndex": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "totalSizeBytes": { "type": "integer" },
+        "dataBase64": { "type": "string", "minLength": 1, "maxLength": 700000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "fileName",
+        "courseDocId",
+        "kind",
+        "chunkIndex",
+        "totalChunks",
+        "mimeType",
+        "totalSizeBytes",
+        "dataBase64",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role grants keyed by Firebase UID."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user profiles isolated to the owner and admins."
+    },
+    "/academic_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AcademicSession" },
+      "description": "Academic sessions (e.g. 2026/2027)."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Public Administration courses across 100-400 Levels."
+    },
+    "/lectures/{lectureId}": {
+      "schema": { "$ref": "#/entities/Lecture" },
+      "description": "Audio and video lecture topics inside courses."
+    },
+    "/pdf_materials/{pdfId}": {
+      "schema": { "$ref": "#/entities/PdfMaterial" },
+      "description": "PDF lecture notes and revision handouts."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Per-course Paystack and Admin Grant payment records."
+    },
+    "/course_access/{accessId}": {
+      "schema": { "$ref": "#/entities/CourseAccess" },
+      "description": "Course unlock entitlements verified atomically with payments."
+    },
+    "/lecture_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/LectureProgress" },
+      "description": "Per-user lecture playback progress."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User alerts for payments, promotions, and admin announcements."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSetting" },
+      "description": "Platform-wide administrative settings."
+    },
+    "/textbook_images/{textbookId}": {
+      "schema": { "$ref": "#/entities/TextbookImage" },
+      "description": "Uploaded textbook pages and OCR excerpts for AI Study Tutor."
+    },
+    "/ai_chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AiChatMessage" },
+      "description": "Per-user AI Study Tutor chat history."
+    },
+    "/media_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MediaChunk" },
+      "description": "Chunked media payloads for course audio, video, PDFs, and textbook images."
+    }
+  }
+}

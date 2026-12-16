@@ -2,10 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { AlertTriangle, Video, X } from 'lucide-react';
 import { useDevicePlatform } from '../hooks/useDevicePlatform';
-import { apiFetch, resolveApiUrl } from '../lib/api';
-import type { LectureItem } from '../types';
+import {
+  resolveLectureVideoBlob,
+  saveLectureProgressToFirestore,
+} from '../lib/firestoreDb';
+import type { LectureItem, UserProfile } from '../types';
 
 interface VideoPlayerModalProps {
+  user?: UserProfile | null;
   lecture: LectureItem;
   onProgressUpdated?: (
     lectureId: number,
@@ -18,6 +22,7 @@ interface VideoPlayerModalProps {
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
 
 export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
+  user,
   lecture,
   onProgressUpdated,
   onClose,
@@ -48,37 +53,34 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     onProgressUpdated?.(lecture.id, rounded, computedStatus);
 
-    try {
-      await apiFetch(`/api/lectures/${lecture.id}/progress`, {
-        method: 'POST',
-        body: JSON.stringify({
-          positionSeconds: rounded,
-          status: computedStatus,
-        }),
-      });
-    } catch {
-      // Non-fatal progress sync failure
+    if (user && user.role !== 'admin') {
+      try {
+        await saveLectureProgressToFirestore(user, lecture.id, rounded, computedStatus);
+      } catch {
+        // Non-fatal progress sync failure
+      }
     }
   };
 
   useEffect(() => {
     let cancelled = false;
+    let createdUrl: string | null = null;
     setLoading(true);
     setError(null);
     setStreamUrl(null);
     lastSavedSecRef.current = -1;
 
-    apiFetch<{ url: string }>(`/api/lectures/${lecture.id}/video-token`)
-      .then((res) => {
-        if (!cancelled) {
-          setStreamUrl(resolveApiUrl(res.url));
-          setLoading(false);
-        }
+    resolveLectureVideoBlob(lecture)
+      .then(({ blob }) => {
+        if (cancelled) return;
+        createdUrl = URL.createObjectURL(blob);
+        setStreamUrl(createdUrl);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) {
           setError(
-            err instanceof Error ? err.message : 'Unable to load lecture video stream.'
+            err instanceof Error ? err.message : 'Unable to load lecture video.'
           );
           setLoading(false);
         }
@@ -86,6 +88,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     return () => {
       cancelled = true;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
   }, [lecture.id]);
 

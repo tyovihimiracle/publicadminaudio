@@ -22,8 +22,23 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  setPersistence,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
 import { useDevicePlatform } from '../hooks/useDevicePlatform';
-import { apiFetch, setAuthToken } from '../lib/api';
+import { setAuthToken } from '../lib/api';
+import { auth } from '../lib/firebase';
+import {
+  ensureInitialCatalogSeededForAdmin,
+  getOrCreateUserProfile,
+} from '../lib/firestoreDb';
 import type { UserProfile } from '../types';
 import { GesLogo } from './GesLogo';
 import { LegalTermsModal } from './LegalTermsModal';
@@ -117,27 +132,67 @@ export const AuthView: React.FC<AuthViewProps> = ({
           ? 'Reset Password'
           : 'Home';
 
+  const formatFirebaseAuthError = (err: unknown, fallback: string): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      return 'Invalid Gmail address or password. Please check your credentials and try again.';
+    }
+    if (code === 'auth/email-already-in-use') {
+      return 'An account with this email already exists. Please login instead.';
+    }
+    if (code === 'auth/weak-password') {
+      return 'Password is too weak. Use at least 8 characters with letters and numbers.';
+    }
+    if (
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/admin-restricted-operation'
+    ) {
+      return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → Email/Password). Please enable it there.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return 'This domain is not yet authorized in Firebase Console (Authentication → Settings → Authorized domains). Add your current domain there.';
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'Too many attempts. Please wait a minute and try again.';
+    }
+    return err instanceof Error ? err.message : fallback;
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
     setBusy(true);
     try {
-      const res = await apiFetch<{ token: string; user: UserProfile }>(
-        '/api/auth/login',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            email: email.trim(),
-            password,
-            rememberMe,
-          }),
-        }
+      await setPersistence(
+        auth,
+        rememberMe ? browserLocalPersistence : browserSessionPersistence
       );
-      setAuthToken(res.token);
-      onAuthenticated(res.user, res.token);
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      if (!cred.user.emailVerified) {
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // ignore throttled resend
+        }
+        return;
+      }
+      const token = await cred.user.getIdToken(true);
+      setAuthToken(token);
+      const profile = await getOrCreateUserProfile(cred.user);
+      if (profile.role === 'admin') {
+        await ensureInitialCatalogSeededForAdmin();
+      }
+      onAuthenticated(profile, token);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in.');
+      setError(formatFirebaseAuthError(err, 'Unable to sign in.'));
     } finally {
       setBusy(false);
     }
@@ -187,26 +242,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
     setBusy(true);
     try {
-      const res = await apiFetch<{ token: string; user: UserProfile }>(
-        '/api/auth/register',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            fullName: cleanName,
-            email: cleanEmail,
-            password,
-            academicLevel,
-            joinedWhatsappChannel: true,
-            acceptedLegalTerms: true,
-          }),
-        }
+      sessionStorage.setItem(
+        'ges_pending_signup',
+        JSON.stringify({
+          fullName: cleanName,
+          academicLevel,
+          whatsappConfirmed: true,
+          acceptedLegalTerms: true,
+        })
       );
-      setAuthToken(res.token);
-      onAuthenticated(res.user, res.token);
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      await updateProfile(cred.user, { displayName: cleanName });
+      await sendEmailVerification(cred.user);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to create account.'
-      );
+      setError(formatFirebaseAuthError(err, 'Unable to create account.'));
     } finally {
       setBusy(false);
     }
@@ -218,37 +267,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setError(null);
     setNotice(null);
     try {
-      if (!resetRequested) {
-        const res = await apiFetch<{ message: string }>(
-          '/api/auth/forgot-password',
-          {
-            method: 'POST',
-            body: JSON.stringify({ email }),
-          }
-        );
-        setNotice(res.message);
-        setResetRequested(true);
-      } else {
-        const res = await apiFetch<{ message: string }>(
-          '/api/auth/reset-password',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              email,
-              code: resetCode,
-              newPassword: password,
-            }),
-          }
-        );
-        setNotice(res.message);
-        setResetRequested(false);
-        setResetCode('');
-        setPassword('');
-        setView('login');
-      }
+      await sendPasswordResetEmail(auth, email.trim());
+      setNotice(
+        `A password reset link has been sent to ${email.trim()}. Check your Gmail inbox or Spam folder.`
+      );
+      setResetRequested(true);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Password reset request failed.'
+        formatFirebaseAuthError(err, 'Password reset request failed.')
       );
     } finally {
       setBusy(false);
@@ -1229,8 +1255,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 Reset Password
               </h1>
               <p className="mt-1 text-xs text-[#6F4E37] dark:text-[#C9B29F]">
-                Enter your registered Gmail address to receive a 6-digit reset
-                code.
+                Enter your registered Gmail address to receive a password reset link.
               </p>
             </div>
 
@@ -1260,68 +1285,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 />
               </div>
 
-              {resetRequested && (
-                <>
-                  <div>
-                    <label className="form-label text-xs fw-semibold mb-1">
-                      6-Digit Reset Code
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={resetCode}
-                      onChange={(e) => setResetCode(e.target.value)}
-                      placeholder="123456"
-                      className="form-control font-mono-tabular"
-                    />
-                  </div>
-                  <div>
-                    <label className="form-label text-xs fw-semibold mb-1">
-                      New Password
-                    </label>
-                    <div className="input-group">
-                      <span className="input-group-text bg-[#FAF7F3] dark:bg-[#261912] border-[#E6D9CC] dark:border-[#3D281D] border-end-0 text-[#8C6B53] dark:text-[#C9B29F]">
-                        <Lock className="h-4 w-4" />
-                      </span>
-                      <input
-                        type={showResetPassword ? 'text' : 'password'}
-                        required
-                        minLength={8}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Min 8 chars (letters & numbers)"
-                        className="form-control border-start-0 border-end-0"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowResetPassword((prev) => !prev)}
-                        className="input-group-text bg-[#FAF7F3] dark:bg-[#261912] border-[#E6D9CC] dark:border-[#3D281D] border-start-0 text-[#8C6B53] dark:text-[#C9B29F] hover:text-[#5C3A21] dark:hover:text-[#D4A373] cursor-pointer"
-                        aria-label={
-                          showResetPassword ? 'Hide password' : 'Show password'
-                        }
-                      >
-                        {showResetPassword ? (
-                          <EyeOff className="h-4 w-4" />
-                        ) : (
-                          <Eye className="h-4 w-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </>
-              )}
-
               <button
                 type="submit"
                 disabled={busy}
                 className="btn btn-primary w-100 py-2.5 text-sm mt-2"
               >
-                {busy
-                  ? 'Processing...'
-                  : resetRequested
-                    ? 'Confirm New Password'
-                    : 'Request Reset Code'}
+                {busy ? 'Sending...' : 'Send Password Reset Email'}
               </button>
+
+              {resetRequested && (
+                <button
+                  type="button"
+                  onClick={() => switchView('login')}
+                  className="btn btn-outline-secondary w-100 py-2 text-xs border-[#E6D9CC] dark:border-[#3D281D]"
+                >
+                  Back to Login
+                </button>
+              )}
             </form>
           </div>
         </motion.main>

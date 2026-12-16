@@ -1,0 +1,580 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL HELPERS ====================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email is string &&
+          request.auth.token.email.lower() in [
+            'tyovihidanielmiracle2006@gmail.com',
+            'dmlimited@gmail.com'
+          ])
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMediaChunkId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 220 && id.matches('^[a-zA-Z0-9_.\\-]+__[0-9]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAcademicLevel(val) {
+      return val is string && val.size() <= 24 && val in ['100 Level', '200 Level', '300 Level', '400 Level'];
+    }
+
+    function isUserLevel(val) {
+      return val is string && val.size() <= 24 && val in ['100 Level', '200 Level', '300 Level', '400 Level', 'Graduated'];
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidUser(data) {
+      return data.keys().hasAll([
+        'id', 'uid', 'fullName', 'email', 'role', 'academicLevel',
+        'currentSessionId', 'needsOnboarding', 'termsAcceptedVersion',
+        'termsAcceptedAt', 'whatsappConfirmed', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'uid', 'fullName', 'email', 'role', 'academicLevel',
+        'currentSessionId', 'needsOnboarding', 'termsAcceptedVersion',
+        'termsAcceptedAt', 'whatsappConfirmed', 'createdAt', 'updatedAt'
+      ]) &&
+      data.id is int && data.id >= 1 &&
+      isValidId(data.uid) &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160 &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      data.role is string && data.role.size() <= 16 && data.role in ['student', 'admin'] &&
+      isUserLevel(data.academicLevel) &&
+      (data.currentSessionId == null || (data.currentSessionId is int && data.currentSessionId >= 1)) &&
+      data.needsOnboarding is bool &&
+      (data.termsAcceptedVersion == null || (data.termsAcceptedVersion is string && data.termsAcceptedVersion.size() <= 40)) &&
+      (data.termsAcceptedAt == null || data.termsAcceptedAt is timestamp) &&
+      data.whatsappConfirmed is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAcademicSession(data) {
+      return data.keys().hasAll(['id', 'name', 'isCurrent', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'name', 'isCurrent', 'createdAt']) &&
+        data.id is int && data.id >= 1 &&
+        data.name is string && data.name.size() >= 4 && data.name.size() <= 40 &&
+        data.isCurrent is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll([
+        'id', 'sessionId', 'academicLevel', 'semesterNumber', 'courseCode',
+        'title', 'description', 'priceNgn', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'sessionId', 'academicLevel', 'semesterNumber', 'courseCode',
+        'title', 'description', 'priceNgn', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'
+      ]) &&
+      data.id is int && data.id >= 1 &&
+      data.sessionId is int && data.sessionId >= 1 &&
+      isAcademicLevel(data.academicLevel) &&
+      data.semesterNumber is int && data.semesterNumber in [1, 2] &&
+      data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 32 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 200 &&
+      data.description is string && data.description.size() <= 2000 &&
+      data.priceNgn is int && data.priceNgn >= 0 && data.priceNgn <= 1000000 &&
+      data.isActive is bool &&
+      data.sortOrder is int && data.sortOrder >= 0 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidLecture(data) {
+      return data.keys().hasAll([
+        'id', 'sessionId', 'courseId', 'academicLevel', 'semesterNumber',
+        'topicOrder', 'courseCode', 'topicTitle', 'description', 'durationSeconds',
+        'audioFileName', 'audioMimeType', 'audioSizeBytes',
+        'videoFileName', 'videoMimeType', 'videoSizeBytes',
+        'allowOfflineDownload', 'transcriptText', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'sessionId', 'courseId', 'academicLevel', 'semesterNumber',
+        'topicOrder', 'courseCode', 'topicTitle', 'description', 'durationSeconds',
+        'audioFileName', 'audioMimeType', 'audioSizeBytes',
+        'videoFileName', 'videoMimeType', 'videoSizeBytes',
+        'allowOfflineDownload', 'transcriptText', 'createdAt'
+      ]) &&
+      data.id is int && data.id >= 1 &&
+      data.sessionId is int && data.sessionId >= 1 &&
+      data.courseId is int && data.courseId >= 1 &&
+      isAcademicLevel(data.academicLevel) &&
+      data.semesterNumber is int && data.semesterNumber in [1, 2] &&
+      data.topicOrder is int && data.topicOrder >= 1 &&
+      data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 32 &&
+      data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 240 &&
+      data.description is string && data.description.size() <= 3000 &&
+      data.durationSeconds is int && data.durationSeconds >= 0 &&
+      (data.audioFileName == null || (data.audioFileName is string && data.audioFileName.size() >= 1 && data.audioFileName.size() <= 180)) &&
+      data.audioMimeType is string && data.audioMimeType.size() <= 80 &&
+      data.audioSizeBytes is int && data.audioSizeBytes >= 0 &&
+      (data.videoFileName == null || (data.videoFileName is string && data.videoFileName.size() >= 1 && data.videoFileName.size() <= 180)) &&
+      data.videoMimeType is string && data.videoMimeType.size() <= 80 &&
+      data.videoSizeBytes is int && data.videoSizeBytes >= 0 &&
+      data.allowOfflineDownload is bool &&
+      data.transcriptText is string && data.transcriptText.size() <= 40000 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidPdfMaterial(data) {
+      return data.keys().hasAll([
+        'id', 'sessionId', 'courseId', 'academicLevel', 'semesterNumber',
+        'lectureId', 'title', 'category', 'fileName', 'fileSizeBytes', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'sessionId', 'courseId', 'academicLevel', 'semesterNumber',
+        'lectureId', 'title', 'category', 'fileName', 'fileSizeBytes', 'createdAt'
+      ]) &&
+      data.id is int && data.id >= 1 &&
+      data.sessionId is int && data.sessionId >= 1 &&
+      data.courseId is int && data.courseId >= 1 &&
+      isAcademicLevel(data.academicLevel) &&
+      data.semesterNumber is int && data.semesterNumber in [1, 2] &&
+      (data.lectureId == null || (data.lectureId is int && data.lectureId >= 1)) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+      data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+      data.fileSizeBytes is int && data.fileSizeBytes >= 0 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+        'id', 'userUid', 'userId', 'studentName', 'studentEmail',
+        'sessionId', 'courseId', 'courseDocId', 'courseCode', 'courseTitle',
+        'academicLevel', 'semesterNumber', 'amountNgn', 'reference',
+        'provider', 'status', 'noRefundAcceptedAt', 'paidAt', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'userUid', 'userId', 'studentName', 'studentEmail',
+        'sessionId', 'courseId', 'courseDocId', 'courseCode', 'courseTitle',
+        'academicLevel', 'semesterNumber', 'amountNgn', 'reference',
+        'provider', 'status', 'noRefundAcceptedAt', 'paidAt', 'createdAt'
+      ]) &&
+      data.id is int && data.id >= 1 &&
+      isValidId(data.userUid) &&
+      data.userId is int && data.userId >= 1 &&
+      data.studentName is string && data.studentName.size() <= 160 &&
+      data.studentEmail is string && data.studentEmail.size() <= 254 &&
+      data.sessionId is int && data.sessionId >= 1 &&
+      data.courseId is int && data.courseId >= 1 &&
+      isValidId(data.courseDocId) &&
+      data.courseCode is string && data.courseCode.size() <= 32 &&
+      data.courseTitle is string && data.courseTitle.size() <= 200 &&
+      isUserLevel(data.academicLevel) &&
+      data.semesterNumber is int && data.semesterNumber in [1, 2] &&
+      data.amountNgn is int && data.amountNgn >= 0 && data.amountNgn <= 1000000 &&
+      isValidId(data.reference) && data.reference.size() >= 6 && data.reference.size() <= 80 &&
+      data.provider is string && data.provider.size() <= 32 && data.provider in ['Paystack', 'Admin Grant'] &&
+      data.status is string && data.status.size() <= 16 && data.status in ['pending', 'verified', 'failed'] &&
+      (data.noRefundAcceptedAt == null || data.noRefundAcceptedAt is timestamp) &&
+      (data.paidAt == null || data.paidAt is timestamp) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidCourseAccess(data) {
+      return data.keys().hasAll([
+        'userUid', 'userId', 'courseId', 'courseDocId', 'sessionId', 'paymentReference', 'grantedAt'
+      ]) && data.keys().hasOnly([
+        'userUid', 'userId', 'courseId', 'courseDocId', 'sessionId', 'paymentReference', 'grantedAt'
+      ]) &&
+      isValidId(data.userUid) &&
+      data.userId is int && data.userId >= 1 &&
+      data.courseId is int && data.courseId >= 1 &&
+      isValidId(data.courseDocId) &&
+      data.sessionId is int && data.sessionId >= 1 &&
+      isValidId(data.paymentReference) && data.paymentReference.size() >= 6 && data.paymentReference.size() <= 80 &&
+      data.grantedAt is timestamp;
+    }
+
+    function isValidLectureProgress(data) {
+      return data.keys().hasAll([
+        'userUid', 'userId', 'lectureId', 'lectureDocId', 'positionSeconds', 'status', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userUid', 'userId', 'lectureId', 'lectureDocId', 'positionSeconds', 'status', 'updatedAt'
+      ]) &&
+      isValidId(data.userUid) &&
+      data.userId is int && data.userId >= 1 &&
+      data.lectureId is int && data.lectureId >= 1 &&
+      isValidId(data.lectureDocId) &&
+      data.positionSeconds is int && data.positionSeconds >= 0 &&
+      data.status is string && data.status.size() <= 24 && data.status in ['not_started', 'in_progress', 'completed'] &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'id', 'userUid', 'userId', 'title', 'message', 'type', 'ctaLabel', 'targetLevel', 'isRead', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'userUid', 'userId', 'title', 'message', 'type', 'ctaLabel', 'targetLevel', 'isRead', 'createdAt'
+      ]) &&
+      data.id is int && data.id >= 1 &&
+      isValidId(data.userUid) &&
+      data.userId is int && data.userId >= 1 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+      data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
+      data.type is string && data.type.size() <= 24 && data.type in ['promotion', 'graduation', 'semester_active', 'course_active', 'payment', 'info'] &&
+      (data.ctaLabel == null || (data.ctaLabel is string && data.ctaLabel.size() <= 80)) &&
+      (data.targetLevel == null || (data.targetLevel is string && data.targetLevel.size() <= 40)) &&
+      data.isRead is bool &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidAppSetting(data) {
+      return data.keys().hasAll(['key', 'value', 'updatedAt']) &&
+        data.keys().hasOnly(['key', 'value', 'updatedAt']) &&
+        data.key is string && data.key.size() >= 1 && data.key.size() <= 80 &&
+        data.value is string && data.value.size() <= 500 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTextbookImage(data) {
+      return data.keys().hasAll([
+        'id', 'sessionId', 'courseId', 'academicLevel', 'semesterNumber',
+        'bookTitle', 'courseCode', 'pageOrder', 'pageLabel',
+        'fileName', 'mimeType', 'fileSizeBytes', 'extractedText', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'sessionId', 'courseId', 'academicLevel', 'semesterNumber',
+        'bookTitle', 'courseCode', 'pageOrder', 'pageLabel',
+        'fileName', 'mimeType', 'fileSizeBytes', 'extractedText', 'createdAt'
+      ]) &&
+      data.id is int && data.id >= 1 &&
+      (data.sessionId == null || (data.sessionId is int && data.sessionId >= 1)) &&
+      (data.courseId == null || (data.courseId is int && data.courseId >= 1)) &&
+      data.academicLevel is string && data.academicLevel.size() <= 24 && data.academicLevel in ['All Levels', '100 Level', '200 Level', '300 Level', '400 Level'] &&
+      data.semesterNumber is int && data.semesterNumber in [0, 1, 2] &&
+      data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 240 &&
+      data.courseCode is string && data.courseCode.size() >= 1 && data.courseCode.size() <= 32 &&
+      data.pageOrder is int && data.pageOrder >= 1 &&
+      data.pageLabel is string && data.pageLabel.size() >= 1 && data.pageLabel.size() <= 80 &&
+      data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+      data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 80 &&
+      data.fileSizeBytes is int && data.fileSizeBytes >= 0 &&
+      data.extractedText is string && data.extractedText.size() <= 30000 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidAiChatMessage(data) {
+      return data.keys().hasAll([
+        'id', 'userUid', 'userId', 'role', 'content', 'scopeLevel',
+        'scopeSemester', 'citations', 'webSources', 'refused', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'userUid', 'userId', 'role', 'content', 'scopeLevel',
+        'scopeSemester', 'citations', 'webSources', 'refused', 'createdAt'
+      ]) &&
+      data.id is int && data.id >= 1 &&
+      isValidId(data.userUid) &&
+      data.userId is int && data.userId >= 1 &&
+      data.role is string && data.role.size() <= 16 && data.role in ['user', 'assistant'] &&
+      data.content is string && data.content.size() >= 1 && data.content.size() <= 12000 &&
+      (data.scopeLevel == null || (data.scopeLevel is string && data.scopeLevel.size() <= 40)) &&
+      (data.scopeSemester == null || (data.scopeSemester is int && data.scopeSemester in [1, 2])) &&
+      data.citations is list && data.citations.size() <= 10 &&
+      (data.citations.size() == 0 || data.citations[0] is map) &&
+      data.webSources is list && data.webSources.size() <= 10 &&
+      (data.webSources.size() == 0 || data.webSources[0] is map) &&
+      data.refused is bool &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidMediaChunk(data) {
+      return data.keys().hasAll([
+        'fileName', 'courseDocId', 'kind', 'chunkIndex', 'totalChunks',
+        'mimeType', 'totalSizeBytes', 'dataBase64', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'fileName', 'courseDocId', 'kind', 'chunkIndex', 'totalChunks',
+        'mimeType', 'totalSizeBytes', 'dataBase64', 'createdAt'
+      ]) &&
+      data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+      data.courseDocId is string && data.courseDocId.size() <= 64 &&
+      data.kind is string && data.kind.size() <= 16 && data.kind in ['audio', 'video', 'pdf', 'image'] &&
+      data.chunkIndex is int && data.chunkIndex >= 0 &&
+      data.totalChunks is int && data.totalChunks >= 1 &&
+      data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100 &&
+      data.totalSizeBytes is int && data.totalSizeBytes >= 1 &&
+      data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 700000 &&
+      data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTION MATCH BLOCKS ====================
+
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, create, update, delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isVerifiedUser() && isOwner(uid) && isValidUser(incoming()) &&
+        incoming().uid == uid &&
+        (incoming().role == 'student' || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isSignedIn() && isValidUser(incoming()) && (
+        (isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'academicLevel', 'currentSessionId', 'needsOnboarding', 'updatedAt'
+          ]) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time
+        ) ||
+        (isOwner(uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'academicLevel', 'currentSessionId', 'needsOnboarding',
+            'termsAcceptedVersion', 'termsAcceptedAt', 'whatsappConfirmed', 'updatedAt'
+          ]) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(uid) && isAdmin() && existing().role == 'student';
+    }
+
+    match /academic_sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(sessionId) && isAdmin() && isValidAcademicSession(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(sessionId) && isSignedIn() && isValidAcademicSession(incoming()) && (
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'isCurrent']) &&
+        incoming().createdAt == existing().createdAt
+      );
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    match /courses/{courseId} {
+      allow get: if isValidId(courseId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(courseId) && isAdmin() && isValidCourse(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(courseId) && isSignedIn() && isValidCourse(incoming()) && (
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'courseCode', 'title', 'description', 'priceNgn', 'semesterNumber', 'isActive', 'sortOrder', 'updatedAt'
+        ]) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time
+      );
+      allow delete: if isValidId(courseId) && isAdmin();
+    }
+
+    match /lectures/{lectureId} {
+      allow get: if isValidId(lectureId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(lectureId) && isAdmin() && isValidLecture(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(lectureId) && isSignedIn() && isValidLecture(incoming()) && (
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'courseCode', 'topicTitle', 'description', 'durationSeconds', 'topicOrder',
+          'audioFileName', 'audioMimeType', 'audioSizeBytes',
+          'videoFileName', 'videoMimeType', 'videoSizeBytes',
+          'allowOfflineDownload', 'transcriptText'
+        ]) &&
+        incoming().createdAt == existing().createdAt
+      );
+      allow delete: if isValidId(lectureId) && isAdmin();
+    }
+
+    match /pdf_materials/{pdfId} {
+      allow get: if isValidId(pdfId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(pdfId) && isAdmin() && isValidPdfMaterial(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(pdfId) && isSignedIn() && isValidPdfMaterial(incoming()) && (
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'lectureId', 'fileName', 'fileSizeBytes']) &&
+        incoming().createdAt == existing().createdAt
+      );
+      allow delete: if isValidId(pdfId) && isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid);
+      allow create: if isValidId(paymentId) && isValidPayment(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser() &&
+          incoming().userUid == request.auth.uid &&
+          incoming().reference == paymentId &&
+          incoming().provider == 'Paystack' &&
+          incoming().status == 'pending' &&
+          incoming().paidAt == null &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/courses/$(incoming().courseDocId)) &&
+          get(/databases/$(database)/documents/courses/$(incoming().courseDocId)).data.priceNgn == incoming().amountNgn &&
+          get(/databases/$(database)/documents/courses/$(incoming().courseDocId)).data.id == incoming().courseId &&
+          get(/databases/$(database)/documents/courses/$(incoming().courseDocId)).data.sessionId == incoming().sessionId
+        )
+      );
+      allow update: if isValidId(paymentId) && isSignedIn() && isValidPayment(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser() &&
+          existing().userUid == request.auth.uid &&
+          existing().status == 'pending' &&
+          incoming().status == 'verified' &&
+          incoming().paidAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAt']) &&
+          existsAfter(/databases/$(database)/documents/course_access/$(request.auth.uid + '__' + existing().courseDocId))
+        )
+      );
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    match /course_access/{accessId} {
+      allow get: if isValidId(accessId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid);
+      allow create: if isValidId(accessId) && isValidCourseAccess(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser() &&
+          incoming().userUid == request.auth.uid &&
+          accessId == (request.auth.uid + '__' + incoming().courseDocId) &&
+          incoming().grantedAt == request.time &&
+          exists(/databases/$(database)/documents/payments/$(incoming().paymentReference)) &&
+          getAfter(/databases/$(database)/documents/payments/$(incoming().paymentReference)).data.status == 'verified' &&
+          getAfter(/databases/$(database)/documents/payments/$(incoming().paymentReference)).data.userUid == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/payments/$(incoming().paymentReference)).data.courseDocId == incoming().courseDocId &&
+          getAfter(/databases/$(database)/documents/payments/$(incoming().paymentReference)).data.courseId == incoming().courseId
+        )
+      );
+      allow update: if false;
+      allow delete: if isValidId(accessId) && isAdmin();
+    }
+
+    match /lecture_progress/{progressId} {
+      allow get: if isValidId(progressId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid);
+      allow create: if isValidId(progressId) && isVerifiedUser() && isValidLectureProgress(incoming()) &&
+        incoming().userUid == request.auth.uid &&
+        progressId == (request.auth.uid + '__' + incoming().lectureDocId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(progressId) && isSignedIn() && isValidLectureProgress(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser() &&
+          existing().userUid == request.auth.uid &&
+          incoming().userUid == existing().userUid &&
+          incoming().lectureId == existing().lectureId &&
+          incoming().lectureDocId == existing().lectureDocId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['positionSeconds', 'status', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(progressId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid);
+      allow create: if isValidId(notificationId) && isValidNotification(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser() &&
+          incoming().userUid == request.auth.uid &&
+          incoming().type == 'payment' &&
+          incoming().createdAt == request.time
+        )
+      );
+      allow update: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser() &&
+          existing().userUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+        )
+      );
+      allow delete: if isValidId(notificationId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId) && (isAdmin() || (isVerifiedUser() && settingId in ['initial_seed_v1', 'revenue_reset']));
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isAdmin() && isValidAppSetting(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isSignedIn() && isValidAppSetting(incoming()) && (
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['value', 'updatedAt']) &&
+        incoming().updatedAt == request.time
+      );
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /textbook_images/{textbookId} {
+      allow get: if isValidId(textbookId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(textbookId) && isAdmin() && isValidTextbookImage(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(textbookId) && isSignedIn() && isValidTextbookImage(incoming()) && (
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['extractedText', 'pageLabel', 'pageOrder']) &&
+        incoming().createdAt == existing().createdAt
+      );
+      allow delete: if isValidId(textbookId) && isAdmin();
+    }
+
+    match /ai_chat_messages/{messageId} {
+      allow get: if isValidId(messageId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid);
+      allow create: if isValidId(messageId) && isVerifiedUser() && isValidAiChatMessage(incoming()) &&
+        incoming().userUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+    }
+
+    match /media_chunks/{chunkId} {
+      allow get: if isValidMediaChunkId(chunkId) && (
+        isAdmin() ||
+        (isVerifiedUser() &&
+          existing().kind != 'image' &&
+          existing().courseDocId.size() > 0 &&
+          exists(/databases/$(database)/documents/course_access/$(request.auth.uid + '__' + existing().courseDocId))
+        )
+      );
+      allow list: if isAdmin();
+      allow create: if isValidMediaChunkId(chunkId) && isAdmin() && isValidMediaChunk(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidMediaChunkId(chunkId) && isSignedIn() && isValidMediaChunk(incoming()) && (
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['totalChunks', 'mimeType', 'totalSizeBytes', 'dataBase64', 'courseDocId']) &&
+        incoming().createdAt == existing().createdAt
+      );
+      allow delete: if isValidMediaChunkId(chunkId) && isAdmin();
+    }
+  }
+}

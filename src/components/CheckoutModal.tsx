@@ -2,11 +2,16 @@ import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, CreditCard, ShieldCheck, X } from 'lucide-react';
 import { useDevicePlatform } from '../hooks/useDevicePlatform';
-import { ApiError, apiFetch } from '../lib/api';
-import type { CourseBlock, PaymentRecord } from '../types';
+import { apiFetch } from '../lib/api';
+import {
+  createPendingCoursePayment,
+  verifyAndUnlockCourseInFirestore,
+} from '../lib/firestoreDb';
+import type { CourseBlock, PaymentRecord, UserProfile } from '../types';
 import { LegalTermsModal } from './LegalTermsModal';
 
 interface CheckoutModalProps {
+  user: UserProfile;
   sessionId: number;
   sessionName: string;
   academicLevel: string;
@@ -17,6 +22,7 @@ interface CheckoutModalProps {
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
+  user,
   sessionId,
   sessionName,
   academicLevel,
@@ -50,42 +56,51 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const res = await apiFetch<{
-        payment: PaymentRecord;
-        sandboxMode: boolean;
-        authorizationUrl?: string;
-      }>('/api/payments/initialize', {
-        method: 'POST',
-        body: JSON.stringify({
-          sessionId,
-          courseId: course.id,
-          provider: 'Paystack',
-          acceptedNoRefundPolicy: true,
-        }),
-      });
-      setPendingPayment(res.payment);
-      if (!res.sandboxMode && res.authorizationUrl) {
-        const parsed = new URL(res.authorizationUrl);
-        if (parsed.protocol === 'https:') {
-          window.location.href = parsed.toString();
-          return;
+      const payment = await createPendingCoursePayment(user, course, sessionId);
+      setPendingPayment(payment);
+
+      try {
+        const res = await apiFetch<{
+          sandboxMode: boolean;
+          authorizationUrl?: string;
+        }>('/api/payments/initialize', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: studentEmail,
+            amountNgn: course.priceNgn,
+            reference: payment.reference,
+            metadata: {
+              courseId: course.id,
+              courseCode: course.courseCode,
+              academicLevel,
+              sessionId,
+            },
+          }),
+        });
+        if (!res.sandboxMode && res.authorizationUrl) {
+          const parsed = new URL(res.authorizationUrl);
+          if (parsed.protocol === 'https:') {
+            window.location.href = parsed.toString();
+            return;
+          }
         }
+      } catch {
+        // Fallback to direct sandbox verification modal if stateless Paystack route is offline
       }
+
       setStep('gateway');
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        const conflictData = err.data as {
-          alreadyPaid?: boolean;
-          payment?: PaymentRecord;
-        } | undefined;
-        if (conflictData?.alreadyPaid) {
-          if (conflictData.payment) {
-            setPendingPayment(conflictData.payment);
-          }
-          setStep('done');
-          await onSuccess();
-          return;
+      const conflictData = err as {
+        alreadyPaid?: boolean;
+        payment?: PaymentRecord;
+      } | null;
+      if (conflictData?.alreadyPaid) {
+        if (conflictData.payment) {
+          setPendingPayment(conflictData.payment);
         }
+        setStep('done');
+        await onSuccess();
+        return;
       }
       setError(
         err instanceof Error ? err.message : 'Unable to initialize payment.'
@@ -100,10 +115,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setStep('verifying');
     setError(null);
     try {
-      await apiFetch('/api/payments/verify', {
+      await apiFetch<{ verified: boolean }>('/api/payments/verify', {
         method: 'POST',
-        body: JSON.stringify({ reference: pendingPayment.reference }),
+        body: JSON.stringify({
+          reference: pendingPayment.reference,
+          expectedAmountNgn: pendingPayment.amountNgn,
+        }),
       });
+      await verifyAndUnlockCourseInFirestore(user, pendingPayment.reference);
       setStep('done');
       await onSuccess();
     } catch (err) {

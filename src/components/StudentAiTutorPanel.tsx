@@ -11,9 +11,21 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import type { AiChatMessageItem, AiTutorContextPayload } from '../types';
+import {
+  clearAiChatHistoryInFirestore,
+  gatherAiTutorPromptContextFromFirestore,
+  getAiTutorContextFromFirestore,
+  saveAiChatTurnToFirestore,
+} from '../lib/firestoreDb';
+import type {
+  AiChatMessageItem,
+  AiTextbookCitation,
+  AiWebSource,
+  UserProfile,
+} from '../types';
 
 interface StudentAiTutorPanelProps {
+  user: UserProfile;
   selectedLevel: string;
   selectedSemester?: 1 | 2;
   selectedSessionId?: number | null;
@@ -121,6 +133,7 @@ function renderFormattedMessage(content: string): React.ReactNode {
 }
 
 export const StudentAiTutorPanel: React.FC<StudentAiTutorPanelProps> = ({
+  user,
   selectedLevel,
   selectedSemester,
   selectedSessionId,
@@ -144,17 +157,14 @@ export const StudentAiTutorPanel: React.FC<StudentAiTutorPanelProps> = ({
     setLoadingHistory(true);
     setError(null);
     try {
-      const qs = selectedSessionId
-        ? `?sessionId=${encodeURIComponent(String(selectedSessionId))}`
-        : '';
-      const data = await apiFetch<AiTutorContextPayload>(`/api/student/ai/context${qs}`);
+      const data = await getAiTutorContextFromFirestore(user);
       setMessages(data.messages || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load AI Assistant.');
     } finally {
       setLoadingHistory(false);
     }
-  }, [selectedSessionId]);
+  }, [user]);
 
   useEffect(() => {
     void loadHistory();
@@ -183,24 +193,46 @@ export const StudentAiTutorPanel: React.FC<StudentAiTutorPanelProps> = ({
     setInput('');
 
     try {
-      const res = await apiFetch<{
-        userMessage: AiChatMessageItem;
-        assistantMessage: AiChatMessageItem;
+      const ctx = await gatherAiTutorPromptContextFromFirestore(user, {
+        scopeLevel: selectedLevel,
+        scopeSemester: selectedSemester,
+        scopeSessionId: selectedSessionId ?? undefined,
+        scopeCourseId: selectedCourseId ?? undefined,
+      });
+
+      const aiRes = await apiFetch<{
+        content: string;
+        citations: AiTextbookCitation[];
+        webSources: AiWebSource[];
+        refused: boolean;
       }>('/api/student/ai/chat', {
         method: 'POST',
         body: JSON.stringify({
           message: clean,
-          scopeLevel: selectedLevel,
+          studentName: user.fullName,
+          studentLevel: selectedLevel || user.academicLevel,
           scopeSemester: selectedSemester,
-          scopeSessionId: selectedSessionId || undefined,
-          scopeCourseId: selectedCourseId || undefined,
+          history: ctx.history,
+          coursesSummary: ctx.coursesSummary,
+          lectureExcerpts: ctx.lectureExcerpts,
+          textbookExcerpts: ctx.textbookExcerpts,
         }),
+      });
+
+      const saved = await saveAiChatTurnToFirestore(user, {
+        userContent: clean,
+        assistantContent: aiRes.content,
+        scopeLevel: selectedLevel,
+        scopeSemester: selectedSemester ?? null,
+        citations: aiRes.citations,
+        webSources: aiRes.webSources,
+        refused: aiRes.refused,
       });
 
       setMessages((prev) => [
         ...prev.filter((m) => m.id !== optimisticUser.id),
-        res.userMessage,
-        res.assistantMessage,
+        saved.userMessage,
+        saved.assistantMessage,
       ]);
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id));
@@ -225,7 +257,7 @@ export const StudentAiTutorPanel: React.FC<StudentAiTutorPanelProps> = ({
     setClearing(true);
     setError(null);
     try {
-      await apiFetch('/api/student/ai/history', { method: 'DELETE' });
+      await clearAiChatHistoryInFirestore(user.uid);
       setMessages([]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to clear conversation.');

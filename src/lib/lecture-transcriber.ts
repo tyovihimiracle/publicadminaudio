@@ -1,19 +1,17 @@
-import fs from 'fs';
-import { eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import { lectures } from '../db/schema.ts';
 import {
   GEMINI_TUTOR_MODEL,
   generateContentWithRetry,
   getGeminiClient,
   isGeminiConfigured,
 } from './gemini-client.ts';
-import { readMediaBufferFromDb, resolveAudioPath } from './media-storage.ts';
 
 const INLINE_AUDIO_LIMIT_BYTES = 14 * 1024 * 1024;
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
-function normalizeAudioMimeType(rawMime?: string | null, fileName?: string | null): string {
+function normalizeAudioMimeType(
+  rawMime?: string | null,
+  fileName?: string | null
+): string {
   const mime = (rawMime || '').trim().toLowerCase().split(';')[0];
   if (mime === 'audio/x-wav' || mime === 'audio/wave') return 'audio/wav';
   if (mime === 'audio/x-m4a' || mime === 'audio/m4a') return 'audio/mp4';
@@ -39,35 +37,7 @@ function normalizeAudioMimeType(rawMime?: string | null, fileName?: string | nul
   return 'audio/mpeg';
 }
 
-export async function loadLectureAudioBytes(
-  fileName: string | null | undefined,
-  fallbackMime?: string | null
-): Promise<{ buffer: Buffer; mimeType: string } | null> {
-  if (!fileName || fileName.startsWith('seed_')) return null;
-
-  const fromDb = await readMediaBufferFromDb(fileName);
-  if (fromDb && fromDb.buffer.length > 0) {
-    return {
-      buffer: fromDb.buffer,
-      mimeType: normalizeAudioMimeType(fromDb.mimeType || fallbackMime, fileName),
-    };
-  }
-
-  const diskPath = resolveAudioPath(fileName);
-  if (fs.existsSync(diskPath)) {
-    const buffer = fs.readFileSync(diskPath);
-    if (buffer.length > 0) {
-      return {
-        buffer,
-        mimeType: normalizeAudioMimeType(fallbackMime, fileName),
-      };
-    }
-  }
-
-  return null;
-}
-
-export async function transcribeLectureAudio(
+export async function transcribeAudioBufferToText(
   buffer: Buffer,
   rawMimeType: string,
   meta: {
@@ -111,7 +81,6 @@ export async function transcribeLectureAudio(
       };
     }
 
-    // 1. Primary transcription pass with dedicated audio transcription model
     let transcript = '';
     try {
       const transcribeResp = await ai.models.generateContent({
@@ -130,7 +99,6 @@ export async function transcribeLectureAudio(
       console.warn('Primary audio transcription fallback triggered:', err);
     }
 
-    // 2. Fallback / rich listening pass with gemini-4-hydrogen if primary returned empty
     if (!transcript) {
       const fallbackResp = await generateContentWithRetry(ai, {
         model: GEMINI_TUTOR_MODEL,
@@ -152,7 +120,7 @@ export async function transcribeLectureAudio(
       }
     }
 
-    return transcript.slice(0, 35000);
+    return transcript.slice(0, 39000);
   } catch (err) {
     console.warn('Lecture audio transcription warning:', err);
     return '';
@@ -161,44 +129,4 @@ export async function transcribeLectureAudio(
       await ai.files.delete({ name: uploadedFileName }).catch(() => {});
     }
   }
-}
-
-export async function ensureLectureTranscribed(lectureRow: {
-  id: number;
-  courseCode: string;
-  topicTitle: string;
-  audioFileName: string | null;
-  audioMimeType: string;
-  transcriptText: string;
-}): Promise<string> {
-  if (lectureRow.transcriptText.trim()) {
-    return lectureRow.transcriptText.trim();
-  }
-  if (!lectureRow.audioFileName || lectureRow.audioFileName.startsWith('seed_')) {
-    return '';
-  }
-  if (!isGeminiConfigured()) {
-    return '';
-  }
-
-  const loaded = await loadLectureAudioBytes(
-    lectureRow.audioFileName,
-    lectureRow.audioMimeType
-  );
-  if (!loaded) return '';
-
-  const transcribed = await transcribeLectureAudio(loaded.buffer, loaded.mimeType, {
-    courseCode: lectureRow.courseCode,
-    topicTitle: lectureRow.topicTitle,
-    fileName: lectureRow.audioFileName,
-  });
-
-  if (transcribed) {
-    await db
-      .update(lectures)
-      .set({ transcriptText: transcribed })
-      .where(eq(lectures.id, lectureRow.id));
-  }
-
-  return transcribed;
 }

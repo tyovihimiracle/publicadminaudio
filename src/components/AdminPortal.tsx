@@ -33,8 +33,39 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import { useDevicePlatform } from '../hooks/useDevicePlatform';
-import { apiFetch, uploadMediaInChunks } from '../lib/api';
+import { apiFetch } from '../lib/api';
+import { auth } from '../lib/firebase';
+import {
+  type StudentRow,
+  broadcastAdminNotificationInFirestore,
+  createAdminCourseInFirestore,
+  createAdminLectureInFirestore,
+  createAdminPdfInFirestore,
+  createAdminSessionInFirestore,
+  deleteAdminCourseInFirestore,
+  deleteAdminLectureInFirestore,
+  deleteAdminPdfInFirestore,
+  deleteAdminStudentInFirestore,
+  getAdminCoursesData,
+  getAdminLecturesForCourse,
+  getAdminOverviewData,
+  getAdminPaymentsData,
+  getAdminPdfsForCourse,
+  getAdminStudentsData,
+  graduateEveryoneAndPromoteInFirestore,
+  grantStudentCourseAccessInFirestore,
+  inspectAdminStudentInFirestore,
+  removeMissingLecturesInFirestore,
+  reorderAdminCoursesInFirestore,
+  reorderAdminLecturesInFirestore,
+  resetAdminTotalRevenueInFirestore,
+  resolveLectureAudioBlob,
+  updateAdminCourseInFirestore,
+  updateAdminLectureInFirestore,
+  uploadMediaChunksToFirestore,
+} from '../lib/firestoreDb';
 import { formatBytes, formatDuration } from '../lib/offlineAudioVault';
 import type {
   AcademicSession,
@@ -60,12 +91,6 @@ interface AdminPortalProps {
 }
 
 const LEVELS = ['100 Level', '200 Level', '300 Level', '400 Level'] as const;
-
-interface StudentRow extends UserProfile {
-  purchasedCoursesCount: number;
-  totalPaidNgn: number;
-  completedLecturesCount: number;
-}
 
 type AdminSection =
   | 'overview'
@@ -257,6 +282,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   } | null>(null);
   const [issuedResetCode, setIssuedResetCode] = useState<string | null>(null);
   const [grantCourseId, setGrantCourseId] = useState('');
+  const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<number | null>(null);
+  const [deletingStudentId, setDeletingStudentId] = useState<number | null>(null);
+  const [confirmDeleteModalStudent, setConfirmDeleteModalStudent] = useState(false);
+  const [paymentsTotalRevenueNgn, setPaymentsTotalRevenueNgn] = useState<number | null>(null);
+  const [revenueResetAt, setRevenueResetAt] = useState<string | null>(null);
+  const [confirmResetRevenueModal, setConfirmResetRevenueModal] = useState(false);
+  const [resettingRevenue, setResettingRevenue] = useState(false);
 
   const [notifTargetLevel, setNotifTargetLevel] = useState('ALL');
   const [notifTitle, setNotifTitle] = useState('');
@@ -267,7 +299,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const loadOverview = useCallback(async () => {
     try {
-      const data = await apiFetch<AdminOverviewPayload>('/api/admin/overview');
+      const data = await getAdminOverviewData();
       setOverview(data);
       setSessions(data.sessions);
       if (!selectedSessionId && data.currentSession) {
@@ -283,24 +315,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const loadCourses = useCallback(
     async (sessId: number, lvl?: string) => {
       if (!sessId) return [];
-      const params = new URLSearchParams({ sessionId: String(sessId) });
-      if (lvl) params.set('academicLevel', lvl);
-      const res = await apiFetch<{ courses: CourseRow[] }>(
-        `/api/admin/courses?${params.toString()}`
-      );
-      setCourses(res.courses);
-      return res.courses;
+      const list = await getAdminCoursesData(sessId, lvl);
+      setCourses(list);
+      return list;
     },
     []
   );
 
   const loadAllSessionCourses = useCallback(async (sessId: number) => {
     if (!sessId) return [];
-    const res = await apiFetch<{ courses: CourseRow[] }>(
-      `/api/admin/courses?sessionId=${sessId}`
-    );
-    setAllSessionCourses(res.courses || []);
-    return res.courses || [];
+    const list = await getAdminCoursesData(sessId);
+    setAllSessionCourses(list || []);
+    return list || [];
   }, []);
 
   const activeCourse = useMemo(() => {
@@ -370,10 +396,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setLectures([]);
       return;
     }
-    const res = await apiFetch<{ lectures: LectureItem[] }>(
-      `/api/admin/lectures?courseId=${courseId}`
-    );
-    setLectures(res.lectures);
+    const list = await getAdminLecturesForCourse(courseId);
+    setLectures(list);
   }, []);
 
   const loadPdfsForCourse = useCallback(async (courseId: number | null) => {
@@ -381,27 +405,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setPdfs([]);
       return;
     }
-    const res = await apiFetch<{ pdfs: PdfMaterialItem[] }>(
-      `/api/admin/pdfs?courseId=${courseId}`
-    );
-    setPdfs(res.pdfs);
+    const list = await getAdminPdfsForCourse(courseId);
+    setPdfs(list);
   }, []);
 
   const loadStudents = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (studentSearch.trim()) params.set('search', studentSearch.trim());
-    if (studentLevelFilter !== 'ALL') params.set('level', studentLevelFilter);
-    const res = await apiFetch<{ students: StudentRow[] }>(
-      `/api/admin/students?${params.toString()}`
-    );
-    setStudents(res.students);
+    const list = await getAdminStudentsData(studentSearch, studentLevelFilter);
+    setStudents(list);
   }, [studentSearch, studentLevelFilter]);
 
   const loadPayments = useCallback(async () => {
-    const res = await apiFetch<{ payments: PaymentRecord[] }>(
-      '/api/admin/payments'
-    );
+    const res = await getAdminPaymentsData();
     setPayments(res.payments);
+    setPaymentsTotalRevenueNgn(res.totalRevenueNgn);
+    setRevenueResetAt(res.revenueResetAt);
   }, []);
 
   useEffect(() => {
@@ -474,27 +491,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
     setCreatingCourse(true);
     try {
-      const res = await apiFetch<{ course: CourseRow }>('/api/admin/courses', {
-        method: 'POST',
-        body: JSON.stringify({
-          sessionId: selectedSessionId,
-          academicLevel: selectedLevel,
-          semesterNumber: newCourseSemester,
-          courseCode: newCourseCode.trim(),
-          title: newCourseTitle.trim(),
-          description: newCourseDesc.trim(),
-          priceNgn: parsedPrice,
-          isActive: newCourseActive,
-        }),
+      const course = await createAdminCourseInFirestore({
+        sessionId: selectedSessionId,
+        academicLevel: selectedLevel,
+        semesterNumber: newCourseSemester === 2 ? 2 : 1,
+        courseCode: newCourseCode.trim(),
+        title: newCourseTitle.trim(),
+        description: newCourseDesc.trim(),
+        priceNgn: parsedPrice,
+        isActive: newCourseActive,
       });
       setNewCourseCode('');
       setNewCourseTitle('');
       setNewCourseDesc('');
       await loadCourses(selectedSessionId, selectedLevel);
       await loadOverview();
-      setSelectedCourseId(res.course.id);
+      setSelectedCourseId(course.id);
       setBannerMsg(
-        `Added ${res.course.courseCode} — ${res.course.title} (₦${res.course.priceNgn.toLocaleString()}) under ${selectedLevel}.`
+        `Added ${course.courseCode} — ${course.title} (₦${course.priceNgn.toLocaleString()}) under ${selectedLevel}.`
       );
     } catch (err) {
       setErrorMsg(
@@ -509,9 +523,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setErrorMsg(null);
     setBannerMsg(null);
     try {
-      await apiFetch(`/api/admin/courses/${course.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ isActive: !course.isActive }),
+      await updateAdminCourseInFirestore(course.id, {
+        isActive: !course.isActive,
       });
       await loadCourses(selectedSessionId, selectedLevel);
       await loadOverview();
@@ -538,9 +551,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setErrorMsg(null);
     setBannerMsg(null);
     try {
-      await apiFetch(`/api/admin/courses/${activeCourse.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ priceNgn: parsedPrice }),
+      await updateAdminCourseInFirestore(activeCourse.id, {
+        priceNgn: parsedPrice,
       });
       await loadCourses(selectedSessionId, selectedLevel);
       await loadOverview();
@@ -567,16 +579,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setSavingCourseEdit(true);
     setErrorMsg(null);
     try {
-      await apiFetch(`/api/admin/courses/${editingCourse.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          courseCode: editingCourse.courseCode.trim(),
-          title: editingCourse.title.trim(),
-          description: editingCourse.description.trim(),
-          priceNgn: parsedPrice,
-          semesterNumber: editingCourse.semesterNumber === 2 ? 2 : 1,
-          isActive: editingCourse.isActive,
-        }),
+      await updateAdminCourseInFirestore(editingCourse.id, {
+        courseCode: editingCourse.courseCode.trim(),
+        title: editingCourse.title.trim(),
+        description: editingCourse.description.trim(),
+        priceNgn: parsedPrice,
+        semesterNumber: editingCourse.semesterNumber === 2 ? 2 : 1,
+        isActive: editingCourse.isActive,
       });
       setEditingCourse(null);
       await loadCourses(selectedSessionId, selectedLevel);
@@ -600,10 +609,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     reordered.splice(targetIdx, 0, moved);
     setCourses(reordered);
     try {
-      await apiFetch('/api/admin/courses/reorder', {
-        method: 'POST',
-        body: JSON.stringify({ orderedIds: reordered.map((c) => c.id) }),
-      });
+      await reorderAdminCoursesInFirestore(reordered.map((c) => c.id));
       await loadCourses(selectedSessionId, selectedLevel);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to reorder courses.');
@@ -613,7 +619,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleDeleteCourse = async (courseId: number) => {
     setErrorMsg(null);
     try {
-      await apiFetch(`/api/admin/courses/${courseId}`, { method: 'DELETE' });
+      await deleteAdminCourseInFirestore(courseId);
       setConfirmDeleteCourseId(null);
       if (selectedCourseId === courseId) {
         setSelectedCourseId(null);
@@ -632,19 +638,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     try {
-      const res = await apiFetch<{ session: AcademicSession }>(
-        '/api/admin/sessions',
-        {
-          method: 'POST',
-          body: JSON.stringify({ name: newSessionName, setAsCurrent: true }),
-        }
-      );
+      const session = await createAdminSessionInFirestore(newSessionName, true);
       setNewSessionName('');
       await loadOverview();
-      setSelectedSessionId(res.session.id);
-      await loadCourses(res.session.id, selectedLevel);
-      await loadAllSessionCourses(res.session.id);
-      setBannerMsg(`Academic session ${res.session.name} created and activated.`);
+      setSelectedSessionId(session.id);
+      await loadCourses(session.id, selectedLevel);
+      await loadAllSessionCourses(session.id);
+      setBannerMsg(`Academic session ${session.name} created and activated.`);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Unable to create session.'
@@ -656,21 +656,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setGraduating(true);
     setErrorMsg(null);
     try {
-      const res = await apiFetch<{
-        session: AcademicSession;
-        summary: {
-          promotedTo200: number;
-          promotedTo300: number;
-          promotedTo400: number;
-          graduated: number;
-        };
-      }>('/api/admin/graduate-everyone', {
-        method: 'POST',
-        body: JSON.stringify({
-          confirm: true,
-          targetSessionName: gradTargetSession.trim() || undefined,
-        }),
-      });
+      const res = await graduateEveryoneAndPromoteInFirestore(
+        gradTargetSession.trim() || undefined
+      );
       setGradTargetSession('');
       setSelectedSessionId(res.session.id);
       await loadOverview();
@@ -721,59 +709,64 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setLectureUploadPct(Math.max(1, Math.min(99, overall)));
       };
 
-      let uploadedAudioFileName: string | undefined;
+      let audioMeta: { fileName: string; sizeBytes: number; mimeType: string } | null = null;
       if (wantsAudio && lecFile) {
-        const uploadedAudio = await uploadMediaInChunks(lecFile, 'audio', updateStagePct);
-        uploadedAudioFileName = uploadedAudio.fileName;
-        completedStages++;
-      }
-
-      let uploadedVideoFileName: string | undefined;
-      if (wantsVideo && lecVideoFile) {
-        const uploadedVideo = await uploadMediaInChunks(lecVideoFile, 'video', updateStagePct);
-        uploadedVideoFileName = uploadedVideo.fileName;
-        completedStages++;
-      }
-
-      const uploaded = await apiFetch<{ lecture: LectureItem }>(
-        '/api/admin/lectures',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            sessionId: selectedSessionId,
-            courseId: activeCourse.id,
-            academicLevel: activeCourse.academicLevel,
-            semesterNumber: activeCourse.semesterNumber,
-            courseCode: lecCourseCode || activeCourse.courseCode,
-            topicTitle: lecTitle,
-            description: lecDesc,
-            durationSeconds: lecDuration,
-            allowOfflineDownload: String(wantsAudio ? lecAllowOffline : false),
-            ...(uploadedAudioFileName ? { uploadedAudioFileName } : {}),
-            ...(uploadedVideoFileName ? { uploadedVideoFileName } : {}),
-          }),
-        }
-      );
-
-      if (lecOptionalPdf) {
-        const uploadedPdf = await uploadMediaInChunks(
-          lecOptionalPdf,
-          'pdf',
+        audioMeta = await uploadMediaChunksToFirestore(
+          lecFile,
+          'audio',
+          String(activeCourse.id),
           updateStagePct
         );
         completedStages++;
-        await apiFetch('/api/admin/pdfs', {
-          method: 'POST',
-          body: JSON.stringify({
-            sessionId: selectedSessionId,
-            courseId: activeCourse.id,
-            academicLevel: activeCourse.academicLevel,
-            semesterNumber: activeCourse.semesterNumber,
-            title: `${lecTitle} (Lecture Note)`,
-            category: 'Lecture Note',
-            lectureId: uploaded?.lecture?.id ? String(uploaded.lecture.id) : '',
-            uploadedFileName: uploadedPdf.fileName,
-          }),
+      }
+
+      let videoMeta: { fileName: string; sizeBytes: number; mimeType: string } | null = null;
+      if (wantsVideo && lecVideoFile) {
+        videoMeta = await uploadMediaChunksToFirestore(
+          lecVideoFile,
+          'video',
+          String(activeCourse.id),
+          updateStagePct
+        );
+        completedStages++;
+      }
+
+      const uploaded = await createAdminLectureInFirestore({
+        sessionId: selectedSessionId,
+        courseId: activeCourse.id,
+        academicLevel: activeCourse.academicLevel,
+        semesterNumber: activeCourse.semesterNumber === 2 ? 2 : 1,
+        courseCode: lecCourseCode || activeCourse.courseCode,
+        topicTitle: lecTitle,
+        description: lecDesc,
+        durationSeconds: Number(lecDuration || 0),
+        allowOfflineDownload: wantsAudio ? lecAllowOffline : false,
+        audioFileName: audioMeta?.fileName ?? null,
+        audioMimeType: audioMeta?.mimeType,
+        audioSizeBytes: audioMeta?.sizeBytes,
+        videoFileName: videoMeta?.fileName ?? null,
+        videoMimeType: videoMeta?.mimeType,
+        videoSizeBytes: videoMeta?.sizeBytes,
+      });
+
+      if (lecOptionalPdf) {
+        const uploadedPdf = await uploadMediaChunksToFirestore(
+          lecOptionalPdf,
+          'pdf',
+          String(activeCourse.id),
+          updateStagePct
+        );
+        completedStages++;
+        await createAdminPdfInFirestore({
+          sessionId: selectedSessionId,
+          courseId: activeCourse.id,
+          academicLevel: activeCourse.academicLevel,
+          semesterNumber: activeCourse.semesterNumber === 2 ? 2 : 1,
+          title: `${lecTitle} (Lecture Note)`,
+          category: 'Lecture Note',
+          lectureId: uploaded.id,
+          fileName: uploadedPdf.fileName,
+          fileSizeBytes: uploadedPdf.sizeBytes,
         });
       }
 
@@ -838,34 +831,54 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         );
       };
 
-      let uploadedAudioFileName: string | undefined;
+      const targetCourseId = String(editingLecture.courseId || activeCourse?.id || '');
+
+      let audioMeta: { fileName: string; sizeBytes: number; mimeType: string } | null = null;
       if (editLecFile) {
-        const uploadedAudio = await uploadMediaInChunks(editLecFile, 'audio', updatePct);
-        uploadedAudioFileName = uploadedAudio.fileName;
+        audioMeta = await uploadMediaChunksToFirestore(
+          editLecFile,
+          'audio',
+          targetCourseId,
+          updatePct
+        );
         completedStages++;
       }
 
-      let uploadedVideoFileName: string | undefined;
+      let videoMeta: { fileName: string; sizeBytes: number; mimeType: string } | null = null;
       if (editLecVideoFile) {
-        const uploadedVideo = await uploadMediaInChunks(editLecVideoFile, 'video', updatePct);
-        uploadedVideoFileName = uploadedVideo.fileName;
+        videoMeta = await uploadMediaChunksToFirestore(
+          editLecVideoFile,
+          'video',
+          targetCourseId,
+          updatePct
+        );
         completedStages++;
       }
 
-      await apiFetch(`/api/admin/lectures/${editingLecture.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          courseCode: editingLecture.courseCode,
-          topicTitle: editingLecture.topicTitle,
-          description: editingLecture.description,
-          durationSeconds: String(editingLecture.durationSeconds),
-          allowOfflineDownload: String(editingLecture.allowOfflineDownload),
-          ...(uploadedAudioFileName ? { uploadedAudioFileName } : {}),
-          ...(uploadedVideoFileName ? { uploadedVideoFileName } : {}),
-          ...(editLecClearAudio && !uploadedAudioFileName ? { clearAudio: 'true' } : {}),
-          ...(editLecClearVideo && !uploadedVideoFileName ? { clearVideo: 'true' } : {}),
-        }),
+      await updateAdminLectureInFirestore(editingLecture.id, {
+        courseCode: editingLecture.courseCode,
+        topicTitle: editingLecture.topicTitle,
+        description: editingLecture.description,
+        durationSeconds: Number(editingLecture.durationSeconds || 0),
+        allowOfflineDownload: Boolean(editingLecture.allowOfflineDownload),
+        ...(audioMeta
+          ? {
+              audioFileName: audioMeta.fileName,
+              audioMimeType: audioMeta.mimeType,
+              audioSizeBytes: audioMeta.sizeBytes,
+            }
+          : {}),
+        ...(videoMeta
+          ? {
+              videoFileName: videoMeta.fileName,
+              videoMimeType: videoMeta.mimeType,
+              videoSizeBytes: videoMeta.sizeBytes,
+            }
+          : {}),
+        clearAudio: editLecClearAudio && !audioMeta,
+        clearVideo: editLecClearVideo && !videoMeta,
       });
+
       setEditingLecture(null);
       setEditLecFile(null);
       setEditLecVideoFile(null);
@@ -876,8 +889,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       await loadLecturesForCourse(activeCourse?.id ?? null);
       await loadCourses(selectedSessionId, selectedLevel);
       setBannerMsg(
-        uploadedAudioFileName || uploadedVideoFileName
-          ? 'Lecture media updated and saved to persistent storage.'
+        audioMeta || videoMeta
+          ? 'Lecture media updated and saved.'
           : 'Topic updated successfully.'
       );
     } catch (err) {
@@ -897,15 +910,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const [moved] = reordered.splice(index, 1);
     reordered.splice(targetIdx, 0, moved);
     setLectures(reordered);
-    await apiFetch('/api/admin/lectures/reorder', {
-      method: 'POST',
-      body: JSON.stringify({ orderedIds: reordered.map((l) => l.id) }),
-    });
+    await reorderAdminLecturesInFirestore(reordered.map((l) => l.id));
     await loadLecturesForCourse(activeCourse?.id ?? null);
   };
 
   const handleDeleteLecture = async (id: number) => {
-    await apiFetch(`/api/admin/lectures/${id}`, { method: 'DELETE' });
+    await deleteAdminLectureInFirestore(id);
     await loadLecturesForCourse(activeCourse?.id ?? null);
     await loadCourses(selectedSessionId, selectedLevel);
     await loadOverview();
@@ -917,9 +927,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setErrorMsg(null);
     setBannerMsg(null);
     try {
-      await apiFetch(`/api/admin/lectures/${lec.id}/transcribe`, {
-        method: 'POST',
-      });
+      const { blob, mimeType } = await resolveLectureAudioBlob(lec);
+      const fd = new FormData();
+      fd.append('audio', blob, `lecture_${lec.id}.audio`);
+      fd.append('courseCode', lec.courseCode);
+      fd.append('topicTitle', lec.topicTitle);
+      fd.append('mimeType', mimeType || lec.audioMimeType || 'audio/mpeg');
+
+      const res = await apiFetch<{ transcriptText: string }>(
+        '/api/admin/lectures/transcribe',
+        {
+          method: 'POST',
+          timeoutMs: 90_000,
+          body: fd,
+        }
+      );
+
+      if (res.transcriptText) {
+        await updateAdminLectureInFirestore(lec.id, {
+          transcriptText: res.transcriptText,
+        });
+      }
       await loadLecturesForCourse(activeCourse?.id ?? null);
       await loadOverview();
       setBannerMsg(
@@ -942,21 +970,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setErrorMsg(null);
     setBannerMsg(null);
     try {
-      const params = new URLSearchParams({
-        sessionId: String(selectedSessionId),
-        academicLevel: selectedLevel,
-      });
-      const res = await apiFetch<{ ok: boolean; deletedCount: number }>(
-        `/api/admin/lectures/missing?${params.toString()}`,
-        { method: 'DELETE' }
+      const deletedCount = await removeMissingLecturesInFirestore(
+        selectedSessionId,
+        selectedLevel
       );
       setConfirmRemoveMissing(false);
       await loadLecturesForCourse(activeCourse?.id ?? null);
       await loadCourses(selectedSessionId, selectedLevel);
       await loadOverview();
       setBannerMsg(
-        res.deletedCount > 0
-          ? `Removed ${res.deletedCount} lecture entry(s) with missing media files.`
+        deletedCount > 0
+          ? `Removed ${deletedCount} lecture entry(s) with missing media files.`
           : 'No missing media entries found.'
       );
     } catch (err) {
@@ -980,21 +1004,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setUploadingPdf(true);
     setPdfUploadPct(1);
     try {
-      const uploadedPdf = await uploadMediaInChunks(pdfFile, 'pdf', (pct) => {
-        setPdfUploadPct(pct);
-      });
-      await apiFetch('/api/admin/pdfs', {
-        method: 'POST',
-        body: JSON.stringify({
-          sessionId: selectedSessionId,
-          courseId: activeCourse.id,
-          academicLevel: activeCourse.academicLevel,
-          semesterNumber: activeCourse.semesterNumber,
-          title: pdfTitle,
-          category: pdfCategory,
-          lectureId: pdfLectureId || '',
-          uploadedFileName: uploadedPdf.fileName,
-        }),
+      const uploadedPdf = await uploadMediaChunksToFirestore(
+        pdfFile,
+        'pdf',
+        String(activeCourse.id),
+        (pct) => {
+          setPdfUploadPct(pct);
+        }
+      );
+      await createAdminPdfInFirestore({
+        sessionId: selectedSessionId,
+        courseId: activeCourse.id,
+        academicLevel: activeCourse.academicLevel,
+        semesterNumber: activeCourse.semesterNumber === 2 ? 2 : 1,
+        title: pdfTitle,
+        category: pdfCategory,
+        lectureId: pdfLectureId ? Number(pdfLectureId) : null,
+        fileName: uploadedPdf.fileName,
+        fileSizeBytes: uploadedPdf.sizeBytes,
       });
       setPdfTitle('');
       setPdfFile(null);
@@ -1013,11 +1040,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  const handleInspectStudent = async (id: number) => {
+  const handleInspectStudent = async (studentUid: string) => {
     setIssuedResetCode(null);
-    const data = await apiFetch<typeof inspectedStudent>(
-      `/api/admin/students/${id}`
-    );
+    setConfirmDeleteModalStudent(false);
+    const data = await inspectAdminStudentInFirestore(studentUid);
     setInspectedStudent(data);
     const targetSessId =
       selectedSessionId ||
@@ -1035,23 +1061,63 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setGrantCourseId(defaultCourse ? String(defaultCourse.id) : '');
   };
 
+  const handleDeleteStudent = async (
+    studentUid: string,
+    studentId: number,
+    studentName: string
+  ) => {
+    setDeletingStudentId(studentId);
+    setErrorMsg(null);
+    try {
+      await deleteAdminStudentInFirestore(studentUid);
+      setConfirmDeleteStudentId(null);
+      setConfirmDeleteModalStudent(false);
+      if (inspectedStudent?.student.uid === studentUid) {
+        setInspectedStudent(null);
+      }
+      await Promise.all([loadStudents(), loadOverview(), loadPayments()]);
+      setBannerMsg(`Student "${studentName}" has been deleted.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to delete student account.'
+      );
+    } finally {
+      setDeletingStudentId(null);
+    }
+  };
+
+  const handleResetTotalRevenue = async () => {
+    setResettingRevenue(true);
+    setErrorMsg(null);
+    try {
+      const res = await resetAdminTotalRevenueInFirestore();
+      setPaymentsTotalRevenueNgn(res.totalRevenueNgn);
+      setRevenueResetAt(res.revenueResetAt);
+      setConfirmResetRevenueModal(false);
+      await Promise.all([loadOverview(), loadPayments()]);
+      setBannerMsg(
+        'Total Revenue has been reset to ₦0. Existing students keep their unlocked courses.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to reset Total Revenue.'
+      );
+    } finally {
+      setResettingRevenue(false);
+    }
+  };
+
   const handleBroadcastNotification = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await apiFetch<{ sentCount: number }>(
-        '/api/admin/notifications/broadcast',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            targetLevel: notifTargetLevel,
-            title: notifTitle,
-            message: notifMessage,
-          }),
-        }
-      );
+      const sentCount = await broadcastAdminNotificationInFirestore({
+        targetLevel: notifTargetLevel,
+        title: notifTitle,
+        message: notifMessage,
+      });
       setNotifTitle('');
       setNotifMessage('');
-      setBannerMsg(`Academic notification sent to ${res.sentCount} students.`);
+      setBannerMsg(`Academic notification sent to ${sentCount} students.`);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Unable to send notification.'
@@ -1441,13 +1507,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       transition={{ duration: 0.22, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
                       className="col-6 col-lg-3"
                     >
-                      <div className="card card-interactive h-100 bg-[#FFFFFF] dark:bg-[#1C120D] border-[#E6D9CC] dark:border-[#3D281D] p-3.5 p-sm-4">
-                        <p className="text-xs fw-semibold text-[#6F4E37] dark:text-[#C9B29F] mb-0">
-                          Total Revenue
-                        </p>
-                        <p className="mt-2 h2 fw-bold font-mono-tabular text-[#5C3A21] dark:text-[#D4A373] mb-0">
-                          ₦{overview.stats.totalRevenueNgn.toLocaleString()}
-                        </p>
+                      <div className="card card-interactive h-100 bg-[#FFFFFF] dark:bg-[#1C120D] border-[#E6D9CC] dark:border-[#3D281D] p-3.5 p-sm-4 d-flex flex-column justify-content-between gap-2">
+                        <div>
+                          <div className="d-flex align-items-center justify-content-between gap-1">
+                            <p className="text-xs fw-semibold text-[#6F4E37] dark:text-[#C9B29F] mb-0">
+                              Total Revenue
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmResetRevenueModal(true)}
+                              className="btn btn-link p-0 text-[11px] fw-bold text-[#8C6B53] hover:text-red-600 dark:text-[#C9B29F] dark:hover:text-red-400 text-decoration-none d-inline-flex align-items-center gap-1"
+                              title="Reset Total Revenue to ₦0"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Reset</span>
+                            </button>
+                          </div>
+                          <p className="mt-2 h2 fw-bold font-mono-tabular text-[#5C3A21] dark:text-[#D4A373] mb-0">
+                            ₦{overview.stats.totalRevenueNgn.toLocaleString()}
+                          </p>
+                        </div>
+                        {overview.stats.revenueResetAt && (
+                          <p className="text-[10px] text-[#8C6B53] dark:text-[#C9B29F] mb-0">
+                            Since {new Date(overview.stats.revenueResetAt).toLocaleDateString()}
+                          </p>
+                        )}
                       </div>
                     </motion.div>
 
@@ -2557,9 +2641,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                       <button
                                         type="button"
                                         onClick={async () => {
-                                          await apiFetch(`/api/admin/pdfs/${pdf.id}`, {
-                                            method: 'DELETE',
-                                          });
+                                          await deleteAdminPdfInFirestore(pdf.id);
                                           await loadPdfsForCourse(activeCourse.id);
                                           await loadCourses(selectedSessionId, selectedLevel);
                                           await loadOverview();
@@ -2630,34 +2712,81 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           {students.map((st) => (
                             <div
                               key={st.id}
-                              className="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-3 p-3 p-sm-4"
+                              className="list-group-item p-3 p-sm-4 space-y-2.5"
                             >
-                              <div className="min-w-0 flex-grow-1">
-                                <h4 className="text-sm fw-bold truncate text-[#2B1810] dark:text-[#FFFFFF] mb-0.5">
-                                  {st.fullName}
-                                </h4>
-                                <p className="text-xs text-[#6F4E37] dark:text-[#C9B29F] text-break mb-0">
-                                  {st.email} ·{' '}
-                                  <strong className="text-[#5C3A21] dark:text-[#D4A373]">
-                                    {st.academicLevel}
-                                  </strong>{' '}
-                                  ·{' '}
-                                  <span className="font-mono-tabular">
-                                    {st.purchasedCoursesCount} course{st.purchasedCoursesCount === 1 ? '' : 's'} paid
-                                  </span>{' '}
-                                  ·{' '}
-                                  <span className="font-mono-tabular">
-                                    {st.completedLecturesCount} completed
-                                  </span>
-                                </p>
+                              <div className="d-flex flex-column flex-sm-row align-items-stretch align-items-sm-center justify-content-between gap-2.5">
+                                <div className="min-w-0 flex-grow-1">
+                                  <h4 className="text-sm fw-bold truncate text-[#2B1810] dark:text-[#FFFFFF] mb-0.5">
+                                    {st.fullName}
+                                  </h4>
+                                  <p className="text-xs text-[#6F4E37] dark:text-[#C9B29F] text-break mb-0">
+                                    {st.email} ·{' '}
+                                    <strong className="text-[#5C3A21] dark:text-[#D4A373]">
+                                      {st.academicLevel}
+                                    </strong>{' '}
+                                    ·{' '}
+                                    <span className="font-mono-tabular">
+                                      {st.purchasedCoursesCount} course{st.purchasedCoursesCount === 1 ? '' : 's'} paid
+                                    </span>{' '}
+                                    ·{' '}
+                                    <span className="font-mono-tabular">
+                                      {st.completedLecturesCount} completed
+                                    </span>
+                                  </p>
+                                </div>
+                                <div className="d-flex flex-wrap align-items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleInspectStudent(st.uid)}
+                                    className="btn btn-primary btn-sm flex-grow-1 flex-sm-grow-0 px-3 py-1.5 text-xs min-h-[38px]"
+                                  >
+                                    Manage Student
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmDeleteStudentId((prev) =>
+                                        prev === st.id ? null : st.id
+                                      )
+                                    }
+                                    className="btn btn-outline-danger btn-sm px-2.5 py-1.5 text-xs d-inline-flex align-items-center justify-content-center gap-1 min-h-[38px]"
+                                    title={`Delete ${st.fullName}`}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span>Delete</span>
+                                  </button>
+                                </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleInspectStudent(st.id)}
-                                className="btn btn-primary btn-sm w-full sm:w-auto px-3 py-1.5 text-xs shrink-0"
-                              >
-                                Manage Student
-                              </button>
+
+                              {confirmDeleteStudentId === st.id && (
+                                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 rounded-2 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 px-3 py-2 text-xs">
+                                  <span className="text-red-700 dark:text-red-300 fw-semibold">
+                                    Permanently delete {st.fullName} ({st.email}) and their account data?
+                                  </span>
+                                  <div className="d-flex gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={deletingStudentId === st.id}
+                                      onClick={() =>
+                                        handleDeleteStudent(st.uid, st.id, st.fullName)
+                                      }
+                                      className="btn btn-danger btn-sm px-2.5 py-1 text-xs"
+                                    >
+                                      {deletingStudentId === st.id
+                                        ? 'Deleting...'
+                                        : 'Confirm Delete'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingStudentId === st.id}
+                                      onClick={() => setConfirmDeleteStudentId(null)}
+                                      className="btn btn-outline-secondary btn-sm px-2 py-1 text-xs"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -2742,24 +2871,46 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         Total Verified Revenue:{' '}
                         <strong className="font-mono-tabular text-[#5C3A21] dark:text-[#D4A373]">
                           ₦
-                          {payments
-                            .filter((p) => p.status === 'verified')
-                            .reduce((s, p) => s + p.amountNgn, 0)
-                            .toLocaleString()}
+                          {(
+                            paymentsTotalRevenueNgn ??
+                            overview?.stats.totalRevenueNgn ??
+                            payments
+                              .filter((p) => p.status === 'verified')
+                              .reduce((s, p) => s + p.amountNgn, 0)
+                          ).toLocaleString()}
                         </strong>
+                        {(revenueResetAt || overview?.stats.revenueResetAt) && (
+                          <span className="ms-1.5 text-[11px] text-[#8C6B53] dark:text-[#C9B29F]">
+                            (Reset{' '}
+                            {new Date(
+                              (revenueResetAt || overview?.stats.revenueResetAt)!
+                            ).toLocaleDateString()}
+                            )
+                          </span>
+                        )}
                       </p>
                     </div>
-                    <div className="input-group w-full sm:w-auto sm:min-w-[240px]">
-                      <span className="input-group-text bg-[#FAF7F3] dark:bg-[#261912] border-end-0 text-[#8C6B53] dark:text-[#C9B29F]">
-                        <Search className="h-4 w-4" />
-                      </span>
-                      <input
-                        type="text"
-                        value={paymentSearch}
-                        onChange={(e) => setPaymentSearch(e.target.value)}
-                        placeholder="Filter by reference, name, course..."
-                        className="form-control form-control-sm border-start-0"
-                      />
+                    <div className="d-flex flex-wrap align-items-center gap-2 w-full sm:w-auto">
+                      <div className="input-group w-full sm:w-auto sm:min-w-[220px] flex-grow-1">
+                        <span className="input-group-text bg-[#FAF7F3] dark:bg-[#261912] border-end-0 text-[#8C6B53] dark:text-[#C9B29F]">
+                          <Search className="h-4 w-4" />
+                        </span>
+                        <input
+                          type="text"
+                          value={paymentSearch}
+                          onChange={(e) => setPaymentSearch(e.target.value)}
+                          placeholder="Filter by reference, name, course..."
+                          className="form-control form-control-sm border-start-0"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetRevenueModal(true)}
+                        className="btn btn-outline-danger btn-sm w-full sm:w-auto px-3 py-1.5 text-xs fw-semibold d-inline-flex align-items-center justify-content-center gap-1.5 min-h-[38px]"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Reset Total Revenue</span>
+                      </button>
                     </div>
                   </div>
 
@@ -3500,16 +3651,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     disabled={!grantCourseId}
                     onClick={async () => {
                       if (!grantCourseId) return;
-                      await apiFetch(
-                        `/api/admin/students/${inspectedStudent.student.id}/grant-access`,
-                        {
-                          method: 'POST',
-                          body: JSON.stringify({
-                            courseId: Number(grantCourseId),
-                          }),
-                        }
+                      await grantStudentCourseAccessInFirestore(
+                        inspectedStudent.student,
+                        Number(grantCourseId)
                       );
-                      await handleInspectStudent(inspectedStudent.student.id);
+                      await handleInspectStudent(inspectedStudent.student.uid);
                       await loadStudents();
                     }}
                     className="btn btn-primary btn-sm px-3 py-1.5 text-xs"
@@ -3525,19 +3671,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      const res = await apiFetch<{ code: string }>(
-                        `/api/admin/students/${inspectedStudent.student.id}/reset-code`,
-                        { method: 'POST' }
-                      );
-                      setIssuedResetCode(res.code);
+                      try {
+                        await sendPasswordResetEmail(
+                          auth,
+                          inspectedStudent.student.email
+                        );
+                        setIssuedResetCode(
+                          `Reset email sent to ${inspectedStudent.student.email}`
+                        );
+                      } catch (err) {
+                        setErrorMsg(
+                          err instanceof Error
+                            ? err.message
+                            : 'Unable to send password reset email.'
+                        );
+                      }
                     }}
                     className="btn btn-outline-secondary btn-sm px-3 py-1.5 text-xs border-[#D6C3B0] dark:border-[#4A3123]"
                   >
-                    Generate 6-Digit Reset Code
+                    Send Password Reset Email
                   </button>
                   {issuedResetCode && (
                     <p className="text-xs font-mono-tabular text-[#5C3A21] dark:text-[#D4A373]">
-                      One-Time Code: <strong>{issuedResetCode}</strong>
+                      <strong>{issuedResetCode}</strong>
                     </p>
                   )}
                 </div>
@@ -3601,6 +3757,124 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
                 )}
               </div>
+              <div className="pt-2 border-top border-[#E6D9CC] dark:border-[#3D281D]">
+                {!confirmDeleteModalStudent ? (
+                  <div className="d-flex justify-content-end">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteModalStudent(true)}
+                      className="btn btn-outline-danger btn-sm px-3 py-1.5 text-xs d-inline-flex align-items-center gap-1.5"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete Student Account</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 rounded-2 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 px-3 py-2 text-xs">
+                    <span className="text-red-700 dark:text-red-300 fw-semibold">
+                      Permanently delete {inspectedStudent.student.fullName}&apos;s account and history?
+                    </span>
+                    <div className="d-flex gap-1.5">
+                      <button
+                        type="button"
+                        disabled={deletingStudentId === inspectedStudent.student.id}
+                        onClick={() =>
+                          handleDeleteStudent(
+                            inspectedStudent.student.uid,
+                            inspectedStudent.student.id,
+                            inspectedStudent.student.fullName
+                          )
+                        }
+                        className="btn btn-danger btn-sm px-2.5 py-1 text-xs"
+                      >
+                        {deletingStudentId === inspectedStudent.student.id
+                          ? 'Deleting...'
+                          : 'Confirm Delete'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingStudentId === inspectedStudent.student.id}
+                        onClick={() => setConfirmDeleteModalStudent(false)}
+                        className="btn btn-outline-secondary btn-sm px-2 py-1 text-xs"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Reset Total Revenue Confirmation Modal */}
+      <AnimatePresence>
+        {confirmResetRevenueModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 d-flex align-items-center justify-content-center bg-black/60 p-3 backdrop-blur-sm"
+            onClick={() => !resettingRevenue && setConfirmResetRevenueModal(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.18 }}
+              onClick={(e) => e.stopPropagation()}
+              className="card w-100 max-w-md bg-[#FFFFFF] dark:bg-[#1C120D] border-[#E6D9CC] dark:border-[#3D281D] p-4 p-sm-5 shadow-lg space-y-4"
+            >
+              <div className="d-flex align-items-start justify-content-between gap-2">
+                <div className="d-flex align-items-center gap-2.5">
+                  <div className="d-flex h-10 w-10 shrink-0 align-items-center justify-content-center rounded-3 bg-red-100 dark:bg-red-950/50 text-red-600 dark:text-red-400">
+                    <AlertTriangle className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="h6 fw-bold text-[#2B1810] dark:text-[#FFFFFF] mb-0">
+                      Reset Total Revenue to ₦0?
+                    </h3>
+                    <p className="text-xs text-[#6F4E37] dark:text-[#C9B29F] mb-0">
+                      New counter starts from now
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={resettingRevenue}
+                  onClick={() => setConfirmResetRevenueModal(false)}
+                  className="btn btn-link p-1 text-[#6F4E37] dark:text-[#C9B29F]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <p className="text-xs leading-relaxed text-[#6F4E37] dark:text-[#C9B29F] mb-0">
+                This resets the dashboard and payment summary <strong>Total Revenue</strong> back to{' '}
+                <strong className="font-mono-tabular text-[#5C3A21] dark:text-[#D4A373]">₦0</strong>.
+                Only new course payments verified after this reset will add to Total Revenue. Existing students will keep access to courses they already paid for.
+              </p>
+
+              <div className="d-flex flex-column flex-sm-row justify-content-end gap-2">
+                <button
+                  type="button"
+                  disabled={resettingRevenue}
+                  onClick={() => setConfirmResetRevenueModal(false)}
+                  className="btn btn-outline-secondary btn-sm px-3 py-2 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={resettingRevenue}
+                  onClick={handleResetTotalRevenue}
+                  className="btn btn-danger btn-sm px-3.5 py-2 text-xs fw-semibold d-inline-flex align-items-center justify-content-center gap-1.5"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{resettingRevenue ? 'Resetting...' : 'Yes, Reset Revenue to ₦0'}</span>
+                </button>
+              </div>
             </motion.div>
           </motion.div>
         )}
@@ -3610,6 +3884,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {previewLecture && (
           <AudioPlayerBar
             key="admin-preview-player"
+            user={user}
             lecture={previewLecture}
             playlist={lectures.filter((l) => l.hasAudio !== false && !l.audioMissing)}
             sidebarBreakpoint="lg"
@@ -3624,6 +3899,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {previewVideoLecture && (
           <VideoPlayerModal
             key="admin-preview-video"
+            user={user}
             lecture={previewVideoLecture}
             onProgressUpdated={() => {}}
             onClose={() => setPreviewVideoLecture(null)}

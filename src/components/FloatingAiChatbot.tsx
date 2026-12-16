@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Bot } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { StudentAiTutorPanel } from './StudentAiTutorPanel';
+import type { UserProfile } from '../types';
 
 const STORAGE_KEY = 'ges_floating_chatbot_pos_v1';
 const FAB_SIZE = 56;
@@ -15,6 +16,7 @@ interface FloatingPosition {
 }
 
 interface FloatingAiChatbotProps {
+  user: UserProfile;
   selectedLevel: string;
   selectedSemester?: 1 | 2;
   selectedSessionId?: number | null;
@@ -86,6 +88,7 @@ function readStoredPosition(): FloatingPosition {
 }
 
 export const FloatingAiChatbot: React.FC<FloatingAiChatbotProps> = ({
+  user,
   selectedLevel,
   selectedSemester,
   selectedSessionId,
@@ -217,6 +220,7 @@ export const FloatingAiChatbot: React.FC<FloatingAiChatbotProps> = ({
             }}
           >
             <StudentAiTutorPanel
+              user={user}
               compact
               expanded={expanded}
               onToggleExpand={() => setExpanded((prev) => !prev)}
