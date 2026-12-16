@@ -1,20 +1,27 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  applyActionCode,
+  checkActionCode,
   onAuthStateChanged,
-  sendEmailVerification,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { MailCheck, RefreshCw, LogOut } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { AdminPortal } from './components/AdminPortal';
 import { AuthView } from './components/AuthView';
+import { EmailVerificationView } from './components/EmailVerificationView';
 import { GesLogo } from './components/GesLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAOnboardingTour } from './components/PWAOnboardingTour';
 import { StudentPortal } from './components/StudentPortal';
 import { useDevicePlatform } from './hooks/useDevicePlatform';
 import { setAuthToken, setFirebaseTokenProvider } from './lib/api';
+import {
+  clearAllPendingSignupExtras,
+  clearPendingSignupExtrasForEmail,
+  peekPendingSignupExtras,
+  sendVerificationLinkWithRedirect,
+} from './lib/authVerification';
 import { auth } from './lib/firebase';
 import {
   ensureInitialCatalogSeededForAdmin,
@@ -22,23 +29,30 @@ import {
 } from './lib/firestoreDb';
 import type { UserProfile } from './types';
 
-const PENDING_SIGNUP_KEY = 'ges_pending_signup';
-
-interface PendingSignupExtras {
-  fullName?: string;
-  academicLevel?: string;
-  whatsappConfirmed?: boolean;
-  acceptedLegalTerms?: boolean;
+function hasEmailVerificationUrlParams(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get('mode');
+  const oobCode = params.get('oobCode');
+  const verified = params.get('verified') === '1';
+  return Boolean((mode === 'verifyEmail' && oobCode) || verified);
 }
 
-function consumePendingSignupExtras(): PendingSignupExtras | undefined {
-  try {
-    const raw = sessionStorage.getItem(PENDING_SIGNUP_KEY);
-    if (!raw) return undefined;
-    sessionStorage.removeItem(PENDING_SIGNUP_KEY);
-    return JSON.parse(raw) as PendingSignupExtras;
-  } catch {
-    return undefined;
+function stripVerificationParamsFromUrl(): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  const keys = ['mode', 'oobCode', 'apiKey', 'continueUrl', 'lang', 'verified'];
+  let changed = false;
+  for (const key of keys) {
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) {
+    const cleanSearch = url.searchParams.toString();
+    const nextUrl = `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${url.hash}`;
+    window.history.replaceState({}, document.title, nextUrl);
   }
 }
 
@@ -46,11 +60,34 @@ export default function App() {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [initializing, setInitializing] = useState(true);
+  const [actionProcessing, setActionProcessing] = useState(() =>
+    hasEmailVerificationUrlParams()
+  );
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
+
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifiedTransition, setVerifiedTransition] = useState(false);
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
+  const [verifyNoticeTone, setVerifyNoticeTone] = useState<
+    'info' | 'success' | 'error'
+  >('info');
+
+  const [authInitialView, setAuthInitialView] = useState<
+    'landing' | 'login' | 'register' | 'reset' | undefined
+  >(undefined);
+  const [authInitialEmail, setAuthInitialEmail] = useState<string | undefined>(
+    undefined
+  );
+  const [authInitialNotice, setAuthInitialNotice] = useState<
+    string | null | undefined
+  >(undefined);
+
   const [darkMode, setDarkMode] = useState(false);
+
+  const actionProcessingRef = useRef(hasEmailVerificationUrlParams());
+  const redirectingToLoginRef = useRef(false);
+  const silentCheckInFlightRef = useRef(false);
 
   useDevicePlatform();
 
@@ -104,8 +141,9 @@ export default function App() {
     try {
       const token = await firebaseAccount.getIdToken(true);
       setAuthToken(token);
-      const extras = consumePendingSignupExtras();
+      const extras = peekPendingSignupExtras(firebaseAccount.email);
       const profile = await getOrCreateUserProfile(firebaseAccount, extras);
+      clearPendingSignupExtrasForEmail(firebaseAccount.email);
       if (profile.role === 'admin') {
         await ensureInitialCatalogSeededForAdmin();
       }
@@ -121,6 +159,123 @@ export default function App() {
     }
   }, []);
 
+  const completeVerificationAndRedirectToLogin = useCallback(
+    async (verifiedEmail?: string | null) => {
+      if (redirectingToLoginRef.current) return;
+      redirectingToLoginRef.current = true;
+      setVerifyNotice(null);
+      setVerifiedTransition(true);
+
+      await new Promise((resolve) => window.setTimeout(resolve, 950));
+
+      const cleanEmail = (verifiedEmail || auth.currentUser?.email || '').trim();
+      setAuthInitialView('login');
+      if (cleanEmail) {
+        setAuthInitialEmail(cleanEmail);
+      }
+      setAuthInitialNotice(
+        'Your Gmail address has been verified! Please log in below to open your lectures.'
+      );
+      setAuthToken(null);
+      setUser(null);
+      setFbUser(null);
+      setProfileError(null);
+
+      try {
+        await signOut(auth);
+      } catch {
+        // ignore sign-out error
+      } finally {
+        setVerifiedTransition(false);
+        redirectingToLoginRef.current = false;
+      }
+    },
+    []
+  );
+
+  // Handle incoming Gmail verification link (?mode=verifyEmail&oobCode=... or ?verified=1)
+  useEffect(() => {
+    if (!actionProcessingRef.current) return;
+
+    let cancelled = false;
+    const processIncomingVerificationLink = async () => {
+      const params = new URLSearchParams(window.location.search);
+      const mode = params.get('mode');
+      const oobCode = params.get('oobCode');
+      const verifiedFlag = params.get('verified') === '1';
+
+      stripVerificationParamsFromUrl();
+
+      let targetEmail = auth.currentUser?.email || '';
+      let targetNotice =
+        'Your Gmail address has been verified! Please log in below to open your lectures.';
+
+      try {
+        if (mode === 'verifyEmail' && oobCode) {
+          try {
+            const actionInfo = await checkActionCode(auth, oobCode);
+            if (actionInfo.data.email) {
+              targetEmail = actionInfo.data.email;
+            }
+          } catch {
+            // continue to applyActionCode
+          }
+
+          try {
+            await applyActionCode(auth, oobCode);
+          } catch {
+            if (auth.currentUser) {
+              try {
+                await auth.currentUser.reload();
+              } catch {
+                // ignore reload error
+              }
+            }
+            if (!auth.currentUser?.emailVerified) {
+              targetNotice =
+                'This verification link has expired or was already used. Log in below to access your verified account or request a fresh link.';
+            }
+          }
+        } else if (verifiedFlag && auth.currentUser) {
+          try {
+            await auth.currentUser.reload();
+          } catch {
+            // ignore reload error
+          }
+        }
+
+        try {
+          if (auth.currentUser) {
+            await signOut(auth);
+          }
+        } catch {
+          // ignore sign-out error
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthToken(null);
+          setUser(null);
+          setFbUser(null);
+          setProfileError(null);
+          setAuthInitialView('login');
+          if (targetEmail) {
+            setAuthInitialEmail(targetEmail);
+          }
+          setAuthInitialNotice(targetNotice);
+          actionProcessingRef.current = false;
+          setActionProcessing(false);
+          setInitializing(false);
+        }
+      }
+    };
+
+    void processIncomingVerificationLink();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     setFirebaseTokenProvider(async () => {
       if (auth.currentUser) {
@@ -132,6 +287,10 @@ export default function App() {
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (nextFbUser) => {
       if (!active) return;
+      if (actionProcessingRef.current || redirectingToLoginRef.current) {
+        return;
+      }
+
       setFbUser(nextFbUser);
       setVerifyNotice(null);
 
@@ -149,6 +308,8 @@ export default function App() {
         return;
       }
 
+      setAuthInitialView(undefined);
+      setAuthInitialNotice(undefined);
       await hydrateVerifiedUser(nextFbUser);
       if (active) {
         setInitializing(false);
@@ -161,18 +322,87 @@ export default function App() {
     };
   }, [hydrateVerifiedUser]);
 
+  // Auto-detect when the user clicks the verification link in another tab/phone
+  useEffect(() => {
+    if (!fbUser || fbUser.emailVerified || verifiedTransition) return;
+
+    const checkSilently = async () => {
+      if (
+        !auth.currentUser ||
+        silentCheckInFlightRef.current ||
+        redirectingToLoginRef.current
+      ) {
+        return;
+      }
+      silentCheckInFlightRef.current = true;
+      try {
+        await auth.currentUser.reload();
+        if (auth.currentUser?.emailVerified) {
+          await completeVerificationAndRedirectToLogin(auth.currentUser.email);
+        }
+      } catch {
+        // ignore transient network check errors
+      } finally {
+        silentCheckInFlightRef.current = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkSilently();
+      }
+    }, 4000);
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkSilently();
+      }
+    };
+
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [fbUser, verifiedTransition, completeVerificationAndRedirectToLogin]);
+
   const handleLogout = async () => {
     setAuthToken(null);
     setUser(null);
     setFbUser(null);
     setProfileError(null);
+    setAuthInitialView('landing');
+    setAuthInitialEmail('');
+    setAuthInitialNotice(null);
     try {
       sessionStorage.removeItem('ges_student_nav_state');
       sessionStorage.removeItem('ges_admin_nav_state');
-      sessionStorage.removeItem(PENDING_SIGNUP_KEY);
     } catch {
       // ignore storage errors
     }
+    clearAllPendingSignupExtras();
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore sign-out error
+    }
+  };
+
+  const handleBackToLoginFromVerification = async () => {
+    const emailHint = fbUser?.email || '';
+    setAuthToken(null);
+    setUser(null);
+    setFbUser(null);
+    setProfileError(null);
+    setVerifyNotice(null);
+    setAuthInitialView('login');
+    if (emailHint) {
+      setAuthInitialEmail(emailHint);
+    }
+    setAuthInitialNotice(null);
     try {
       await signOut(auth);
     } catch {
@@ -181,21 +411,21 @@ export default function App() {
   };
 
   const handleCheckEmailVerified = async () => {
-    if (!auth.currentUser || verifyBusy) return;
+    if (!auth.currentUser || verifyBusy || verifiedTransition) return;
     setVerifyBusy(true);
     setVerifyNotice(null);
     try {
       await auth.currentUser.reload();
       if (auth.currentUser.emailVerified) {
-        await auth.currentUser.getIdToken(true);
-        setFbUser(auth.currentUser);
-        await hydrateVerifiedUser(auth.currentUser);
+        await completeVerificationAndRedirectToLogin(auth.currentUser.email);
       } else {
+        setVerifyNoticeTone('info');
         setVerifyNotice(
-          'Your email is not verified yet. Please click the verification link in your Gmail inbox (check Spam/Promotions too), then tap "I Have Verified My Email".'
+          'Your Gmail is not verified yet. Please tap the verification link inside the message in your Gmail inbox (check Spam or Promotions too), then try again.'
         );
       }
     } catch (err) {
+      setVerifyNoticeTone('error');
       setVerifyNotice(
         err instanceof Error
           ? err.message
@@ -207,15 +437,17 @@ export default function App() {
   };
 
   const handleResendVerification = async () => {
-    if (!auth.currentUser || verifyBusy) return;
+    if (!auth.currentUser || verifyBusy || verifiedTransition) return;
     setVerifyBusy(true);
     setVerifyNotice(null);
     try {
-      await sendEmailVerification(auth.currentUser);
+      await sendVerificationLinkWithRedirect(auth.currentUser);
+      setVerifyNoticeTone('success');
       setVerifyNotice(
-        `Verification link sent to ${auth.currentUser.email}. Check your inbox and Spam folder.`
+        `A fresh verification link has been sent to ${auth.currentUser.email}. Check your inbox, Spam, or Promotions folder.`
       );
     } catch (err) {
+      setVerifyNoticeTone('error');
       setVerifyNotice(
         err instanceof Error
           ? err.message
@@ -226,7 +458,7 @@ export default function App() {
     }
   };
 
-  if (initializing || profileLoading) {
+  if (initializing || profileLoading || actionProcessing) {
     return (
       <MotionConfig reducedMotion="user">
         <div className="d-flex min-h-dvh-app align-items-center justify-content-center bg-[#FAF7F3] dark:bg-[#120B08] px-4">
@@ -243,7 +475,9 @@ export default function App() {
               aria-label="Loading"
             />
             <p className="text-xs sm:text-sm fw-semibold text-[#6F4E37] dark:text-[#C9B29F]">
-              Preparing your lecture workspace...
+              {actionProcessing
+                ? 'Confirming your Gmail verification link...'
+                : 'Preparing your lecture workspace...'}
             </p>
           </motion.div>
         </div>
@@ -255,59 +489,18 @@ export default function App() {
   if (fbUser && !fbUser.emailVerified) {
     return (
       <MotionConfig reducedMotion="user">
-        <div className="min-h-dvh-app bg-[#FAF7F3] dark:bg-[#120B08] d-flex align-items-center justify-content-center p-4">
-          <div className="card w-100 max-w-md bg-[#FFFFFF] dark:bg-[#1C120D] border-[#E6D9CC] dark:border-[#3D281D] p-4 p-sm-5 text-center space-y-4">
-            <div className="mx-auto d-flex h-14 w-14 align-items-center justify-content-center rounded-circle bg-[#F3ECE4] dark:bg-[#261912] text-[#5C3A21] dark:text-[#D4A373]">
-              <MailCheck className="h-7 w-7" />
-            </div>
-            <div>
-              <h1 className="h5 fw-bold text-[#2B1810] dark:text-white">
-                Verify Your Email Address
-              </h1>
-              <p className="mt-2 text-xs text-[#6F4E37] dark:text-[#C9B29F] lh-relaxed">
-                We sent a verification link to{' '}
-                <strong>{fbUser.email}</strong>. Open the link in your inbox,
-                then confirm below to unlock your lecture portal.
-              </p>
-            </div>
-
-            {verifyNotice && (
-              <div className="alert alert-info py-2.5 px-3 text-xs rounded-3 mb-0 text-start">
-                {verifyNotice}
-              </div>
-            )}
-
-            <div className="d-grid gap-2">
-              <button
-                type="button"
-                disabled={verifyBusy}
-                onClick={handleCheckEmailVerified}
-                className="btn btn-success py-2.5 text-sm fw-semibold d-inline-flex align-items-center justify-content-center gap-2"
-              >
-                <RefreshCw
-                  className={`h-4 w-4 ${verifyBusy ? 'animate-spin' : ''}`}
-                />
-                I Have Verified My Email
-              </button>
-              <button
-                type="button"
-                disabled={verifyBusy}
-                onClick={handleResendVerification}
-                className="btn btn-outline-secondary py-2 text-xs border-[#D6C3B0] dark:border-[#4A3123]"
-              >
-                Resend Verification Email
-              </button>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="btn btn-link py-2 text-xs text-[#6F4E37] dark:text-[#C9B29F] d-inline-flex align-items-center justify-content-center gap-1.5"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                Sign Out &amp; Use Another Account
-              </button>
-            </div>
-          </div>
-        </div>
+        <EmailVerificationView
+          email={fbUser.email || ''}
+          darkMode={darkMode}
+          onToggleDark={() => setDarkMode((d) => !d)}
+          busy={verifyBusy}
+          verifiedTransition={verifiedTransition}
+          notice={verifyNotice}
+          noticeTone={verifyNoticeTone}
+          onCheckVerified={handleCheckEmailVerified}
+          onResendLink={handleResendVerification}
+          onUseAnotherAccount={handleBackToLoginFromVerification}
+        />
       </MotionConfig>
     );
   }
@@ -369,8 +562,13 @@ export default function App() {
             <AuthView
               darkMode={darkMode}
               onToggleDark={() => setDarkMode((d) => !d)}
+              initialView={authInitialView}
+              initialEmail={authInitialEmail}
+              initialNotice={authInitialNotice}
               onAuthenticated={(authenticatedUser, token) => {
                 if (token) setAuthToken(token);
+                setAuthInitialView(undefined);
+                setAuthInitialNotice(undefined);
                 setUser(authenticatedUser);
               }}
             />

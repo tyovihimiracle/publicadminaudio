@@ -310,7 +310,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     setPaymentVerifyBanner('verifying');
     void (async () => {
       try {
-        const pending = await getPendingPaymentByReference(callbackRef);
+        const pending = await getPendingPaymentByReference(
+          callbackRef,
+          initialUser.uid
+        );
         await apiFetch('/api/payments/verify', {
           method: 'POST',
           body: JSON.stringify({

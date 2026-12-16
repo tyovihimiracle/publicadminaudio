@@ -463,7 +463,7 @@ service cloud.firestore {
     }
 
     match /course_access/{accessId} {
-      allow get: if isValidId(accessId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+      allow get: if isValidId(accessId) && (isAdmin() || (isVerifiedUser() && (accessId.split('__')[0] == request.auth.uid || (resource != null && existing().userUid == request.auth.uid))));
       allow list: if isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid);
       allow create: if isValidId(accessId) && isValidCourseAccess(incoming()) && (
         isAdmin() ||
@@ -483,7 +483,7 @@ service cloud.firestore {
     }
 
     match /lecture_progress/{progressId} {
-      allow get: if isValidId(progressId) && (isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid));
+      allow get: if isValidId(progressId) && (isAdmin() || (isVerifiedUser() && (progressId.split('__')[0] == request.auth.uid || (resource != null && existing().userUid == request.auth.uid))));
       allow list: if isAdmin() || (isVerifiedUser() && existing().userUid == request.auth.uid);
       allow create: if isValidId(progressId) && isVerifiedUser() && isValidLectureProgress(incoming()) &&
         incoming().userUid == request.auth.uid &&

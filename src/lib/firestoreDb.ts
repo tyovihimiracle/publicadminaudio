@@ -191,6 +191,8 @@ function mapUserDoc(data: RawUserDoc): UserProfile {
 
 // ==================== USER PROFILE & SEEDING ====================
 
+const inFlightUserProfilePromises = new Map<string, Promise<UserProfile>>();
+
 export async function getOrCreateUserProfile(
   fbUser: FirebaseUser,
   signupExtras?: {
@@ -200,77 +202,108 @@ export async function getOrCreateUserProfile(
     acceptedLegalTerms?: boolean;
   }
 ): Promise<UserProfile> {
-  const userPath = `users/${fbUser.uid}`;
-  let existingSnap;
-  try {
-    existingSnap = await getDoc(doc(db, 'users', fbUser.uid));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, userPath);
+  const existingInFlight = inFlightUserProfilePromises.get(fbUser.uid);
+  if (existingInFlight) {
+    return existingInFlight;
   }
 
-  if (existingSnap.exists()) {
-    return mapUserDoc(existingSnap.data() as RawUserDoc);
-  }
-
-  let isInAdminsCollection = false;
-  try {
-    const adminDoc = await getDoc(doc(db, 'admins', fbUser.uid));
-    isInAdminsCollection = adminDoc.exists();
-  } catch {
-    isInAdminsCollection = false;
-  }
-
-  const email = (fbUser.email || '').trim().toLowerCase();
-  const isAdminUser = isInAdminsCollection || isBootstrapAdminEmail(email);
-
-  let currentSessionId = 1;
-  try {
-    const sessSnap = await getDocs(
-      query(
-        collection(db, 'academic_sessions'),
-        where('isCurrent', '==', true),
-        limit(1)
-      )
-    );
-    if (!sessSnap.empty) {
-      currentSessionId = Number(sessSnap.docs[0].data().id) || 1;
+  const promise = (async () => {
+    const userPath = `users/${fbUser.uid}`;
+    let existingSnap;
+    try {
+      existingSnap = await getDoc(doc(db, 'users', fbUser.uid));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, userPath);
     }
-  } catch {
-    currentSessionId = 1;
-  }
 
-  const numericId = generateNumericId();
-  const fallbackName =
-    signupExtras?.fullName?.trim() ||
-    fbUser.displayName?.trim() ||
-    (email ? email.split('@')[0] : 'Student');
-  const chosenLevel = normalizeAcademicLevel(signupExtras?.academicLevel);
-  const needsOnboarding =
-    !isAdminUser && !signupExtras?.academicLevel && chosenLevel === '100 Level';
-  const acceptedLegal = Boolean(signupExtras?.acceptedLegalTerms);
+    if (existingSnap.exists()) {
+      return mapUserDoc(existingSnap.data() as RawUserDoc);
+    }
 
-  const payload = {
-    id: numericId,
-    uid: fbUser.uid,
-    fullName: fallbackName.slice(0, 160),
-    email: email.slice(0, 254),
-    role: isAdminUser ? ('admin' as const) : ('student' as const),
-    academicLevel: isAdminUser ? ('400 Level' as const) : chosenLevel,
-    currentSessionId,
-    needsOnboarding: isAdminUser ? false : needsOnboarding,
-    termsAcceptedVersion: acceptedLegal ? CURRENT_LEGAL_TERMS_VERSION : null,
-    termsAcceptedAt: acceptedLegal ? serverTimestamp() : null,
-    whatsappConfirmed: Boolean(signupExtras?.whatsappConfirmed || isAdminUser),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+    // Ensure the Firebase Auth ID token carries the latest email_verified claim
+    try {
+      await fbUser.getIdToken(true);
+    } catch {
+      // proceed with active token if refresh fails transiently
+    }
 
+    let isInAdminsCollection = false;
+    try {
+      const adminDoc = await getDoc(doc(db, 'admins', fbUser.uid));
+      isInAdminsCollection = adminDoc.exists();
+    } catch {
+      isInAdminsCollection = false;
+    }
+
+    const email = (fbUser.email || '').trim().toLowerCase();
+    const isAdminUser = isInAdminsCollection || isBootstrapAdminEmail(email);
+
+    let currentSessionId = 1;
+    try {
+      const sessSnap = await getDocs(
+        query(
+          collection(db, 'academic_sessions'),
+          where('isCurrent', '==', true),
+          limit(1)
+        )
+      );
+      if (!sessSnap.empty) {
+        currentSessionId = Number(sessSnap.docs[0].data().id) || 1;
+      }
+    } catch {
+      currentSessionId = 1;
+    }
+
+    const numericId = generateNumericId();
+    const fallbackName =
+      signupExtras?.fullName?.trim() ||
+      fbUser.displayName?.trim() ||
+      (email ? email.split('@')[0] : 'Student');
+    const chosenLevel = normalizeAcademicLevel(signupExtras?.academicLevel);
+    const needsOnboarding =
+      !isAdminUser && !signupExtras?.academicLevel && chosenLevel === '100 Level';
+    const acceptedLegal = Boolean(signupExtras?.acceptedLegalTerms);
+
+    const payload = {
+      id: numericId,
+      uid: fbUser.uid,
+      fullName: fallbackName.slice(0, 160),
+      email: email.slice(0, 254),
+      role: isAdminUser ? ('admin' as const) : ('student' as const),
+      academicLevel: isAdminUser ? ('400 Level' as const) : chosenLevel,
+      currentSessionId,
+      needsOnboarding: isAdminUser ? false : needsOnboarding,
+      termsAcceptedVersion: acceptedLegal ? CURRENT_LEGAL_TERMS_VERSION : null,
+      termsAcceptedAt: acceptedLegal ? serverTimestamp() : null,
+      whatsappConfirmed: Boolean(signupExtras?.whatsappConfirmed || isAdminUser),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'users', fbUser.uid), payload);
+      const createdSnap = await getDoc(doc(db, 'users', fbUser.uid));
+      return mapUserDoc(createdSnap.data() as RawUserDoc);
+    } catch (err) {
+      // If another tab or listener created the profile at the exact same instant,
+      // setDoc evaluates against allow update and rejects; read the created doc back cleanly.
+      try {
+        const retrySnap = await getDoc(doc(db, 'users', fbUser.uid));
+        if (retrySnap.exists()) {
+          return mapUserDoc(retrySnap.data() as RawUserDoc);
+        }
+      } catch {
+        // ignore fallback read failure and surface original create error
+      }
+      handleFirestoreError(err, OperationType.CREATE, userPath);
+    }
+  })();
+
+  inFlightUserProfilePromises.set(fbUser.uid, promise);
   try {
-    await setDoc(doc(db, 'users', fbUser.uid), payload);
-    const createdSnap = await getDoc(doc(db, 'users', fbUser.uid));
-    return mapUserDoc(createdSnap.data() as RawUserDoc);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, userPath);
+    return await promise;
+  } finally {
+    inFlightUserProfilePromises.delete(fbUser.uid);
   }
 }
 
@@ -319,7 +352,20 @@ export async function updateUserProfileInFirestore(
 }
 
 let seedCheckDone = false;
+let inFlightSeedPromise: Promise<void> | null = null;
+
 export async function ensureInitialCatalogSeededForAdmin(): Promise<void> {
+  if (seedCheckDone) return;
+  if (inFlightSeedPromise) return inFlightSeedPromise;
+  inFlightSeedPromise = runInitialCatalogSeedForAdmin();
+  try {
+    await inFlightSeedPromise;
+  } finally {
+    inFlightSeedPromise = null;
+  }
+}
+
+async function runInitialCatalogSeedForAdmin(): Promise<void> {
   if (seedCheckDone) return;
 
   let sentinelExists = false;
@@ -1231,9 +1277,22 @@ export async function createPendingCoursePayment(
 }
 
 export async function getPendingPaymentByReference(
-  reference: string
+  reference: string,
+  userUid?: string
 ): Promise<PaymentRecord | null> {
   try {
+    if (userUid) {
+      const qSnap = await getDocs(
+        query(
+          collection(db, 'payments'),
+          where('userUid', '==', userUid),
+          where('reference', '==', reference),
+          limit(1)
+        )
+      );
+      if (qSnap.empty) return null;
+      return mapPaymentDoc(qSnap.docs[0].data());
+    }
     const snap = await getDoc(doc(db, 'payments', reference));
     if (!snap.exists()) return null;
     return mapPaymentDoc(snap.data());

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -26,7 +26,6 @@ import {
   browserLocalPersistence,
   browserSessionPersistence,
   createUserWithEmailAndPassword,
-  sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -34,6 +33,12 @@ import {
 } from 'firebase/auth';
 import { useDevicePlatform } from '../hooks/useDevicePlatform';
 import { setAuthToken } from '../lib/api';
+import {
+  clearPendingSignupExtrasForEmail,
+  peekPendingSignupExtras,
+  savePendingSignupExtras,
+  sendVerificationLinkWithRedirect,
+} from '../lib/authVerification';
 import { auth } from '../lib/firebase';
 import {
   ensureInitialCatalogSeededForAdmin,
@@ -48,6 +53,9 @@ interface AuthViewProps {
   darkMode: boolean;
   onToggleDark: () => void;
   onAuthenticated: (user: UserProfile, token: string | null) => void;
+  initialView?: 'landing' | 'login' | 'register' | 'reset';
+  initialEmail?: string;
+  initialNotice?: string | null;
 }
 
 const LEVELS = ['100 Level', '200 Level', '300 Level', '400 Level'] as const;
@@ -58,17 +66,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
   darkMode,
   onToggleDark,
   onAuthenticated,
+  initialView,
+  initialEmail,
+  initialNotice,
 }) => {
   const { isIOS, isAndroid } = useDevicePlatform();
   const [view, setView] = useState<'landing' | 'login' | 'register' | 'reset'>(
-    'landing'
+    initialView ?? 'landing'
   );
   const [viewHistory, setViewHistory] = useState<
     Array<'landing' | 'login' | 'register' | 'reset'>
   >([]);
 
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail ?? '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
@@ -91,7 +102,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(initialNotice ?? null);
+
+  useEffect(() => {
+    if (initialView) {
+      setView(initialView);
+      setError(null);
+    }
+    if (initialEmail) {
+      setEmail(initialEmail);
+    }
+    if (initialNotice !== undefined) {
+      setNotice(initialNotice);
+    }
+  }, [initialView, initialEmail, initialNotice]);
 
   const switchView = (next: 'landing' | 'login' | 'register' | 'reset') => {
     if (next !== view) {
@@ -178,7 +202,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
       if (!cred.user.emailVerified) {
         try {
-          await sendEmailVerification(cred.user);
+          await sendVerificationLinkWithRedirect(cred.user);
         } catch {
           // ignore throttled resend
         }
@@ -186,7 +210,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
       const token = await cred.user.getIdToken(true);
       setAuthToken(token);
-      const profile = await getOrCreateUserProfile(cred.user);
+      const extras = peekPendingSignupExtras(cred.user.email);
+      const profile = await getOrCreateUserProfile(cred.user, extras);
+      clearPendingSignupExtrasForEmail(cred.user.email);
       if (profile.role === 'admin') {
         await ensureInitialCatalogSeededForAdmin();
       }
@@ -242,18 +268,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
     setBusy(true);
     try {
-      sessionStorage.setItem(
-        'ges_pending_signup',
-        JSON.stringify({
-          fullName: cleanName,
-          academicLevel,
-          whatsappConfirmed: true,
-          acceptedLegalTerms: true,
-        })
-      );
+      savePendingSignupExtras(cleanEmail, {
+        fullName: cleanName,
+        academicLevel,
+        whatsappConfirmed: true,
+        acceptedLegalTerms: true,
+      });
       const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       await updateProfile(cred.user, { displayName: cleanName });
-      await sendEmailVerification(cred.user);
+      await sendVerificationLinkWithRedirect(cred.user);
     } catch (err) {
       setError(formatFirebaseAuthError(err, 'Unable to create account.'));
     } finally {
