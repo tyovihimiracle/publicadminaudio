@@ -117,7 +117,15 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         }
 
         if (cancelled) return;
-        const url = URL.createObjectURL(blob);
+        const resolvedMime =
+          blob.type && blob.type !== 'application/octet-stream'
+            ? blob.type
+            : lecture.audioMimeType || 'audio/wav';
+        const playableBlob =
+          blob.type === resolvedMime
+            ? blob
+            : new Blob([blob], { type: resolvedMime });
+        const url = URL.createObjectURL(playableBlob);
         objectUrlRef.current = url;
 
         const audio = audioRef.current;
@@ -133,23 +141,41 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               ? lecture.progress.positionSeconds
               : 0;
 
+          let readyHandled = false;
+          let resumeApplied = false;
+
+          const applyResumeSafely = () => {
+            if (resumeApplied || resumeSec <= 0) return;
+            const d = isFinite(audio.duration)
+              ? audio.duration
+              : lecture.durationSeconds;
+            if (resumeSec < (d || lecture.durationSeconds) - 1) {
+              try {
+                audio.currentTime = resumeSec;
+                setCurrentTime(resumeSec);
+                resumeApplied = true;
+              } catch {
+                // iOS Safari may throw InvalidStateError before first play/seekable range
+              }
+            }
+          };
+
           const handleReady = () => {
-            if (cancelled) return;
+            if (cancelled || readyHandled) return;
+            readyHandled = true;
             const d = isFinite(audio.duration)
               ? audio.duration
               : lecture.durationSeconds;
             setDuration(d || lecture.durationSeconds);
-            if (resumeSec > 0 && resumeSec < (d || lecture.durationSeconds) - 1) {
-              audio.currentTime = resumeSec;
-              setCurrentTime(resumeSec);
-            } else {
-              setCurrentTime(0);
-            }
+            applyResumeSafely();
             setIsLoading(false);
             audio
               .play()
               .then(() => {
-                if (!cancelled) setIsPlaying(true);
+                if (!cancelled) {
+                  applyResumeSafely();
+                  setIsPlaying(true);
+                }
               })
               .catch(() => {
                 if (!cancelled) setIsPlaying(false);
@@ -157,6 +183,17 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           };
 
           audio.addEventListener('loadedmetadata', handleReady, { once: true });
+          audio.addEventListener('canplay', handleReady, { once: true });
+          audio.addEventListener('loadeddata', handleReady, { once: true });
+
+          // iOS Safari frequently defers loadedmetadata/canplay on blob URLs until a user tap;
+          // release the Play button quickly so iPhone users are never stuck on an infinite spinner.
+          window.setTimeout(() => {
+            if (!cancelled && !readyHandled) {
+              setDuration(lecture.durationSeconds || 0);
+              setIsLoading(false);
+            }
+          }, 350);
         }
       } catch (err) {
         if (!cancelled) {
@@ -185,41 +222,62 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   }, [lecture.id]);
 
   useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: lecture.topicTitle,
-      artist: `${lecture.courseCode} · ${lecture.academicLevel}`,
-      album: lecture.courseTitle
-        ? `Public Admin · ${lecture.courseTitle}`
-        : `Public Admin · ${lecture.courseCode}`,
-    });
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: lecture.topicTitle,
+        artist: `${lecture.courseCode} · ${lecture.academicLevel}`,
+        album: lecture.courseTitle
+          ? `Public Admin · ${lecture.courseTitle}`
+          : `Public Admin · ${lecture.courseCode}`,
+      });
 
-    navigator.mediaSession.setActionHandler('play', () => {
-      audioRef.current?.play();
-      setIsPlaying(true);
-    });
-    navigator.mediaSession.setActionHandler('pause', () => {
-      audioRef.current?.pause();
-      setIsPlaying(false);
-    });
-    navigator.mediaSession.setActionHandler('seekbackward', () => seekBy(-15));
-    navigator.mediaSession.setActionHandler('seekforward', () => seekBy(15));
-    navigator.mediaSession.setActionHandler(
-      'previoustrack',
-      hasPrev ? () => onSelectLecture(playlist[currentIndex - 1]) : null
-    );
-    navigator.mediaSession.setActionHandler(
-      'nexttrack',
-      hasNext ? () => onSelectLecture(playlist[currentIndex + 1]) : null
-    );
+      const safeSetAction = (
+        action: MediaSessionAction,
+        handler: MediaSessionActionHandler | null
+      ) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, handler);
+        } catch {
+          // Some iOS Safari versions throw for unsupported MediaSession actions
+        }
+      };
+
+      safeSetAction('play', () => {
+        audioRef.current?.play().catch(() => {});
+        setIsPlaying(true);
+      });
+      safeSetAction('pause', () => {
+        audioRef.current?.pause();
+        setIsPlaying(false);
+      });
+      safeSetAction('seekbackward', () => seekBy(-15));
+      safeSetAction('seekforward', () => seekBy(15));
+      safeSetAction(
+        'previoustrack',
+        hasPrev ? () => onSelectLecture(playlist[currentIndex - 1]) : null
+      );
+      safeSetAction(
+        'nexttrack',
+        hasNext ? () => onSelectLecture(playlist[currentIndex + 1]) : null
+      );
+    } catch {
+      // Ignore MediaSession errors on restricted WebViews
+    }
   }, [lecture.id, hasPrev, hasNext]);
 
   const togglePlay = async () => {
     const audio = audioRef.current;
     if (!audio || isLoading) return;
     if (audio.paused) {
-      await audio.play();
-      setIsPlaying(true);
+      try {
+        setError(null);
+        await audio.play();
+        setIsPlaying(true);
+      } catch {
+        setIsPlaying(false);
+        setError('Tap Play again to start audio playback.');
+      }
     } else {
       audio.pause();
       setIsPlaying(false);
@@ -312,10 +370,21 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     >
       <audio
         ref={audioRef}
+        preload="auto"
+        onLoadedMetadata={() => {
+          const audio = audioRef.current;
+          if (audio && isFinite(audio.duration) && audio.duration > 0) {
+            setDuration(audio.duration);
+          }
+          setIsLoading(false);
+        }}
         onTimeUpdate={handleTimeUpdate}
         onEnded={handleEnded}
         onPause={() => setIsPlaying(false)}
-        onPlay={() => setIsPlaying(true)}
+        onPlay={() => {
+          setError(null);
+          setIsPlaying(true);
+        }}
       />
 
       <div className="mx-auto flex flex-col px-3.5 py-3 sm:px-4 md:px-6 md:py-0">

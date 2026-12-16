@@ -163,12 +163,14 @@
   }
 
   html {
+    overflow-x: hidden;
     overflow-x: clip;
     -webkit-text-size-adjust: 100%;
     scroll-behavior: smooth;
   }
 
   body {
+    overflow-x: hidden;
     overflow-x: clip;
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;

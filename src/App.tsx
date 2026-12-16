@@ -285,8 +285,15 @@ export default function App() {
     });
 
     let active = true;
+    const initTimeout = window.setTimeout(() => {
+      if (active && !actionProcessingRef.current) {
+        setInitializing(false);
+      }
+    }, 6500);
+
     const unsubscribe = onAuthStateChanged(auth, async (nextFbUser) => {
       if (!active) return;
+      window.clearTimeout(initTimeout);
       if (actionProcessingRef.current || redirectingToLoginRef.current) {
         return;
       }
@@ -318,6 +325,7 @@ export default function App() {
 
     return () => {
       active = false;
+      window.clearTimeout(initTimeout);
       unsubscribe();
     };
   }, [hydrateVerifiedUser]);

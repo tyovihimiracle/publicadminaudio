@@ -4,16 +4,6 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import App from './App.tsx';
 import './index.css';
 
-if ('serviceWorker' in navigator) {
-  const hadController = Boolean(navigator.serviceWorker.controller);
-  let reloading = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || reloading) return;
-    reloading = true;
-    window.location.reload();
-  });
-}
-
 if (import.meta.env.DEV) {
   if (!document.querySelector('link[rel="manifest"]')) {
     const manifestLink = document.createElement('link');
@@ -27,15 +17,12 @@ if (import.meta.env.DEV) {
 } else {
   registerSW({
     immediate: true,
-    onNeedRefresh() {
-      window.location.reload();
-    },
     onRegisteredSW(_swUrl, registration) {
       if (registration) {
-        void registration.update();
+        void registration.update().catch(() => {});
         setInterval(() => {
-          void registration.update();
-        }, 60 * 1000);
+          void registration.update().catch(() => {});
+        }, 5 * 60 * 1000);
       }
     },
   });

@@ -71,9 +71,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     lastSavedSecRef.current = -1;
 
     resolveLectureVideoBlob(lecture)
-      .then(({ blob }) => {
+      .then(({ blob, mimeType }) => {
         if (cancelled) return;
-        createdUrl = URL.createObjectURL(blob);
+        const resolvedMime =
+          blob.type && blob.type !== 'application/octet-stream'
+            ? blob.type
+            : mimeType || lecture.videoMimeType || 'video/mp4';
+        const playableBlob =
+          blob.type === resolvedMime
+            ? blob
+            : new Blob([blob], { type: resolvedMime });
+        createdUrl = URL.createObjectURL(playableBlob);
         setStreamUrl(createdUrl);
         setLoading(false);
       })

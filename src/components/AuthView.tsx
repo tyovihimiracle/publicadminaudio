@@ -195,10 +195,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setNotice(null);
     setBusy(true);
     try {
-      await setPersistence(
-        auth,
-        rememberMe ? browserLocalPersistence : browserSessionPersistence
-      );
+      try {
+        await Promise.race([
+          setPersistence(
+            auth,
+            rememberMe ? browserLocalPersistence : browserSessionPersistence
+          ),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
+      } catch {
+        // iOS Private Browsing / embedded WebViews may restrict persistent storage; continue with active auth persistence
+      }
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
       if (!cred.user.emailVerified) {
         try {

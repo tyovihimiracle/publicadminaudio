@@ -165,23 +165,41 @@ export const PdfReaderModal: React.FC<PdfReaderModalProps> = ({
           </div>
         </div>
 
-        <div className="position-relative flex-grow-1 bg-[#FAF7F3] dark:bg-[#120B08]">
+        <div className="position-relative flex-grow-1 d-flex flex-column bg-[#FAF7F3] dark:bg-[#120B08] overflow-hidden">
+          {isIOS && blobUrl && !loading && !error && (
+            <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 px-3 py-2 bg-[#F3ECE4] dark:bg-[#261912] border-bottom border-[#E6D9CC] dark:border-[#3D281D] text-xs">
+              <span className="text-[#5C3A21] dark:text-[#E7D8C9]">
+                On iPhone/iPad, open full screen to scroll all pages smoothly.
+              </span>
+              <a
+                href={blobUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-success btn-sm d-inline-flex align-items-center gap-1.5 px-3 py-1 text-xs fw-semibold"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open Full PDF
+              </a>
+            </div>
+          )}
           {loading && (
-            <div className="d-flex h-100 align-items-center justify-content-center text-sm text-[#6F4E37] dark:text-[#C9B29F]">
+            <div className="d-flex flex-grow-1 align-items-center justify-content-center text-sm text-[#6F4E37] dark:text-[#C9B29F]">
               Loading PDF document...
             </div>
           )}
           {error && (
-            <div className="d-flex h-100 align-items-center justify-content-center p-4 text-sm text-red-600 dark:text-red-400">
+            <div className="d-flex flex-grow-1 align-items-center justify-content-center p-4 text-sm text-red-600 dark:text-red-400">
               {error}
             </div>
           )}
           {blobUrl && !loading && !error && (
-            <iframe
-              src={blobUrl}
-              title={pdf.title}
-              className="w-100 h-100 border-0"
-            />
+            <div className="flex-grow-1 overflow-auto">
+              <iframe
+                src={blobUrl}
+                title={pdf.title}
+                className="w-100 h-100 border-0"
+              />
+            </div>
           )}
         </div>
       </motion.div>
