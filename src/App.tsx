@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyActionCode,
   checkActionCode,
@@ -7,13 +7,18 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { AdminPortal } from './components/AdminPortal';
 import { AuthView } from './components/AuthView';
 import { EmailVerificationView } from './components/EmailVerificationView';
 import { GesLogo } from './components/GesLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAOnboardingTour } from './components/PWAOnboardingTour';
-import { StudentPortal } from './components/StudentPortal';
+
+const AdminPortal = lazy(() =>
+  import('./components/AdminPortal').then((m) => ({ default: m.AdminPortal }))
+);
+const StudentPortal = lazy(() =>
+  import('./components/StudentPortal').then((m) => ({ default: m.StudentPortal }))
+);
 import { useDevicePlatform } from './hooks/useDevicePlatform';
 import { setAuthToken, setFirebaseTokenProvider } from './lib/api';
 import {
@@ -92,16 +97,26 @@ export default function App() {
   useDevicePlatform();
 
   useEffect(() => {
+    window.__gesAppMounted = true;
+  }, []);
+
+  useEffect(() => {
     const root = document.documentElement;
     const themeMeta = document.querySelector('meta[name="theme-color"]');
+    const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
+    const iosStatusMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
     if (darkMode) {
       root.classList.add('dark');
       root.setAttribute('data-bs-theme', 'dark');
       if (themeMeta) themeMeta.setAttribute('content', '#120B08');
+      if (colorSchemeMeta) colorSchemeMeta.setAttribute('content', 'dark');
+      if (iosStatusMeta) iosStatusMeta.setAttribute('content', 'black-translucent');
     } else {
       root.classList.remove('dark');
       root.setAttribute('data-bs-theme', 'light');
       if (themeMeta) themeMeta.setAttribute('content', '#4A2C1D');
+      if (colorSchemeMeta) colorSchemeMeta.setAttribute('content', 'light');
+      if (iosStatusMeta) iosStatusMeta.setAttribute('content', 'default');
     }
   }, [darkMode]);
 
@@ -470,12 +485,7 @@ export default function App() {
     return (
       <MotionConfig reducedMotion="user">
         <div className="d-flex min-h-dvh-app align-items-center justify-content-center bg-[#FAF7F3] dark:bg-[#120B08] px-4">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.94, y: 6 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-            className="text-center d-flex flex-column align-items-center gap-3"
-          >
+          <div className="text-center d-flex flex-column align-items-center gap-3">
             <GesLogo size="md" />
             <div
               className="spinner-border spinner-border-sm text-[#5C3A21] dark:text-[#D4A373]"
@@ -487,7 +497,7 @@ export default function App() {
                 ? 'Confirming your Gmail verification link...'
                 : 'Preparing your lecture workspace...'}
             </p>
-          </motion.div>
+          </div>
         </div>
       </MotionConfig>
     );
@@ -554,17 +564,33 @@ export default function App() {
       ? 'admin'
       : 'student';
 
+  const portalFallback = (
+    <div className="d-flex min-h-dvh-app align-items-center justify-content-center bg-[#FAF7F3] dark:bg-[#120B08] px-4">
+      <div className="text-center d-flex flex-column align-items-center gap-3">
+        <GesLogo size="md" />
+        <div
+          className="spinner-border spinner-border-sm text-[#5C3A21] dark:text-[#D4A373]"
+          role="status"
+          aria-label="Loading portal"
+        />
+        <p className="text-xs sm:text-sm fw-semibold text-[#6F4E37] dark:text-[#C9B29F]">
+          Opening your lecture portal...
+        </p>
+      </div>
+    </div>
+  );
+
   return (
     <MotionConfig reducedMotion="user">
       <OfflineIndicator />
       <PWAOnboardingTour />
-      <AnimatePresence mode="wait">
+      <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={activeKey}
-          initial={{ opacity: 0, y: 6 }}
+          initial={false}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}
-          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
         >
           {!user ? (
             <AuthView
@@ -581,20 +607,24 @@ export default function App() {
               }}
             />
           ) : user.role === 'admin' ? (
-            <AdminPortal
-              user={user}
-              darkMode={darkMode}
-              onToggleDark={() => setDarkMode((d) => !d)}
-              onLogout={handleLogout}
-            />
+            <Suspense fallback={portalFallback}>
+              <AdminPortal
+                user={user}
+                darkMode={darkMode}
+                onToggleDark={() => setDarkMode((d) => !d)}
+                onLogout={handleLogout}
+              />
+            </Suspense>
           ) : (
-            <StudentPortal
-              initialUser={user}
-              darkMode={darkMode}
-              onToggleDark={() => setDarkMode((d) => !d)}
-              onUserUpdated={setUser}
-              onLogout={handleLogout}
-            />
+            <Suspense fallback={portalFallback}>
+              <StudentPortal
+                initialUser={user}
+                darkMode={darkMode}
+                onToggleDark={() => setDarkMode((d) => !d)}
+                onUserUpdated={setUser}
+                onLogout={handleLogout}
+              />
+            </Suspense>
           )}
         </motion.div>
       </AnimatePresence>

@@ -133,28 +133,215 @@
         ]
       }
     </script>
+    <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#4A2C1D" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Public Admin" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
+      id="ges-google-fonts"
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
+      media="print"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background-color: #FAF7F3;
+        color: #2B1810;
+        font-family: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", "Segoe UI", Roboto, sans-serif;
+        -webkit-text-size-adjust: 100%;
+      }
+      @keyframes gesBootSpin {
+        to { transform: rotate(360deg); }
+      }
+      #ges-boot-shell {
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background-color: #FAF7F3;
+        color: #2B1810;
+        text-align: center;
+      }
+      .ges-boot-card {
+        max-width: 340px;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+      }
+      .ges-boot-spinner {
+        width: 24px;
+        height: 24px;
+        border: 2.5px solid #E6D9CC;
+        border-top-color: #5C3A21;
+        border-radius: 50%;
+        animation: gesBootSpin 0.75s linear infinite;
+      }
+      .ges-boot-title {
+        font-size: 18px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: #2B1810;
+      }
+      .ges-boot-msg {
+        font-size: 13px;
+        font-weight: 600;
+        color: #6F4E37;
+        line-height: 1.45;
+      }
+      .ges-boot-reload {
+        display: none;
+        margin-top: 6px;
+        padding: 10px 18px;
+        border: none;
+        border-radius: 12px;
+        background-color: #5C3A21;
+        color: #FFFFFF;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+    </style>
     <script>
+      if (typeof Object.hasOwn !== 'function') {
+        Object.hasOwn = function (obj, prop) {
+          return obj != null && Object.prototype.hasOwnProperty.call(obj, prop);
+        };
+      }
+      window.__gesAppMounted = false;
+      (function () {
+        var fontLink = document.getElementById('ges-google-fonts');
+        if (fontLink) {
+          fontLink.addEventListener('load', function () {
+            fontLink.media = 'all';
+          });
+        }
+      })();
       window.addEventListener('beforeinstallprompt', function (e) {
         e.preventDefault();
         window.__gesDeferredInstallPrompt = e;
       });
+      (function () {
+        function showBootIssue(message) {
+          if (window.__gesAppMounted) return;
+          var msgEl = document.getElementById('ges-boot-msg');
+          var btnEl = document.getElementById('ges-boot-reload');
+          var spinEl = document.getElementById('ges-boot-spinner');
+          if (msgEl) msgEl.textContent = message;
+          if (btnEl) {
+            btnEl.style.display = 'inline-block';
+            btnEl.onclick = function () {
+              try {
+                sessionStorage.removeItem('ges_sw_healed');
+              } catch (e) {}
+              window.location.reload();
+            };
+          }
+          if (spinEl) spinEl.style.display = 'none';
+        }
+        function tryHealStaleCacheAndReload(fallbackMessage) {
+          try {
+            if (!sessionStorage.getItem('ges_sw_healed')) {
+              sessionStorage.setItem('ges_sw_healed', '1');
+              var jobs = [];
+              if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+                jobs.push(
+                  navigator.serviceWorker.getRegistrations().then(function (regs) {
+                    return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                  })
+                );
+              }
+              if (window.caches && caches.keys) {
+                jobs.push(
+                  caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  })
+                );
+              }
+              if (jobs.length > 0) {
+                Promise.all(jobs).then(
+                  function () { window.location.reload(); },
+                  function () { showBootIssue(fallbackMessage); }
+                );
+                return;
+              }
+            }
+          } catch (e) {}
+          showBootIssue(fallbackMessage);
+        }
+        window.addEventListener(
+          'error',
+          function (ev) {
+            if (window.__gesAppMounted) return;
+            var target = ev && ev.target;
+            if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+              tryHealStaleCacheAndReload(
+                'A required app script failed to load on this browser. Tap Reload to refresh.'
+              );
+              return;
+            }
+            if (ev && ev.message) {
+              showBootIssue(
+                'Unable to finish loading on this browser (' + ev.message + '). Tap Reload to try again.'
+              );
+            }
+          },
+          true
+        );
+        window.addEventListener('unhandledrejection', function () {
+          if (!window.__gesAppMounted) {
+            showBootIssue('Startup took longer than expected or a script failed to load. Tap Reload to try again.');
+          }
+        });
+        window.setTimeout(function () {
+          if (!window.__gesAppMounted) {
+            showBootIssue('Loading is taking longer than expected on this connection. Tap Reload to refresh.');
+          }
+        }, 8000);
+      })();
     </script>
   </head>
   <body class="bg-[#FAF7F3] text-[#2B1810] dark:bg-[#120B08] dark:text-white antialiased selection:bg-[#5C3A21] selection:text-white dark:selection:bg-[#D4A373] dark:selection:text-[#120B08]">
-    <div id="root"></div>
+    <div id="root">
+      <div id="ges-boot-shell">
+        <div class="ges-boot-card">
+          <div class="ges-boot-title">Public Admin</div>
+          <div id="ges-boot-spinner" class="ges-boot-spinner" aria-hidden="true"></div>
+          <div id="ges-boot-msg" class="ges-boot-msg">Preparing your lecture workspace...</div>
+          <button id="ges-boot-reload" class="ges-boot-reload" type="button">
+            Reload Page
+          </button>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
+    <script nomodule>
+      (function () {
+        var msgEl = document.getElementById('ges-boot-msg');
+        var spinEl = document.getElementById('ges-boot-spinner');
+        if (spinEl) spinEl.style.display = 'none';
+        if (msgEl) {
+          msgEl.textContent = 'This browser is outdated and cannot run the app. Please open this link in Google Chrome or Apple Safari.';
+        }
+      })();
+    </script>
   </body>
 </html>

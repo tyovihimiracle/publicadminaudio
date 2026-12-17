@@ -27,11 +27,21 @@ export function detectHardwarePlatform(): DevicePlatform {
 
 export function detectStandaloneMode(): boolean {
   if (typeof window === 'undefined') return false;
-  return (
-    window.matchMedia('(display-mode: standalone)').matches ||
-    (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
-    document.referrer.startsWith('android-app://')
-  );
+  try {
+    const standaloneMatch =
+      typeof window.matchMedia === 'function'
+        ? Boolean(window.matchMedia('(display-mode: standalone)')?.matches)
+        : false;
+    const iosStandalone =
+      (window.navigator as unknown as { standalone?: boolean })?.standalone === true;
+    const androidTwa =
+      typeof document !== 'undefined' &&
+      typeof document.referrer === 'string' &&
+      document.referrer.startsWith('android-app://');
+    return standaloneMatch || iosStandalone || androidTwa;
+  } catch {
+    return false;
+  }
 }
 
 export function getPlatformPreference(): PlatformPreference {
@@ -83,13 +93,16 @@ export function useDevicePlatform() {
       setPreference(getPlatformPreference());
     };
 
-    const standaloneQuery = window.matchMedia('(display-mode: standalone)');
-    standaloneQuery.addEventListener?.('change', updateMedia);
+    const standaloneQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(display-mode: standalone)')
+        : null;
+    standaloneQuery?.addEventListener?.('change', updateMedia);
     window.addEventListener('resize', updateMedia);
     window.addEventListener(PLATFORM_CHANGE_EVENT, handlePrefChange);
 
     return () => {
-      standaloneQuery.removeEventListener?.('change', updateMedia);
+      standaloneQuery?.removeEventListener?.('change', updateMedia);
       window.removeEventListener('resize', updateMedia);
       window.removeEventListener(PLATFORM_CHANGE_EVENT, handlePrefChange);
     };

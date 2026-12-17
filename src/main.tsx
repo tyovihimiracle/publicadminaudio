@@ -4,28 +4,51 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import App from './App.tsx';
 import './index.css';
 
-if (import.meta.env.DEV) {
-  if (!document.querySelector('link[rel="manifest"]')) {
-    const manifestLink = document.createElement('link');
-    manifestLink.rel = 'manifest';
-    manifestLink.href = '/manifest.webmanifest';
-    document.head.appendChild(manifestLink);
+declare global {
+  interface Window {
+    __gesAppMounted?: boolean;
   }
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
-  }
-} else {
-  registerSW({
-    immediate: true,
-    onRegisteredSW(_swUrl, registration) {
-      if (registration) {
-        void registration.update().catch(() => {});
-        setInterval(() => {
-          void registration.update().catch(() => {});
-        }, 5 * 60 * 1000);
+}
+
+const initServiceWorker = () => {
+  try {
+    if (import.meta.env.DEV) {
+      if (!document.querySelector('link[rel="manifest"]')) {
+        const manifestLink = document.createElement('link');
+        manifestLink.rel = 'manifest';
+        manifestLink.href = '/manifest.webmanifest';
+        document.head.appendChild(manifestLink);
       }
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+      }
+    } else if ('serviceWorker' in navigator) {
+      registerSW({
+        immediate: false,
+        onRegisteredSW(_swUrl, registration) {
+          if (registration) {
+            window.setInterval(() => {
+              void registration.update().catch(() => {});
+            }, 5 * 60 * 1000);
+          }
+        },
+      });
+    }
+  } catch {
+    // Ignore restricted WebView/Safari SW failures
+  }
+};
+
+if (document.readyState === 'complete') {
+  window.setTimeout(initServiceWorker, 800);
+} else {
+  window.addEventListener(
+    'load',
+    () => {
+      window.setTimeout(initServiceWorker, 800);
     },
-  });
+    { once: true }
+  );
 }
 
 createRoot(document.getElementById('root')!).render(

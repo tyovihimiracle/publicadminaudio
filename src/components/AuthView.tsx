@@ -527,13 +527,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
         </AnimatePresence>
       </header>
 
-      <AnimatePresence mode="wait">
+      <AnimatePresence mode="wait" initial={false}>
         {/* ==================== 1. LANDING PAGE VIEW ==================== */}
         {view === 'landing' && (
           <motion.main
             key="landing"
             id="home"
-            initial={{ opacity: 0, y: 10 }}
+            initial={false}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
@@ -543,11 +543,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <section className="card overflow-hidden bg-[#FFFFFF] dark:bg-[#1C120D] border-[#E6D9CC] dark:border-[#3D281D]">
               <div className="row g-0 align-items-stretch">
                 <div className="col-lg-6 p-4 p-sm-5 p-xl-5 d-flex flex-column justify-content-center gap-3 gap-sm-4">
-                  <motion.div
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.28, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-                  >
+                  <div>
                     <p className="text-xs fw-bold tracking-wide text-[#5C3A21] dark:text-[#D4A373] mb-2">
                       100 Level – 400 Level · Public Administration Courses &amp; Notes
                     </p>
@@ -562,14 +558,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       notes. Save audio inside the private app vault for
                       anytime study.
                     </p>
-                  </motion.div>
+                  </div>
 
-                  <motion.div
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.26, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
-                    className="grid grid-cols-2 sm:flex sm:flex-wrap align-items-center gap-2.5 sm:gap-3 pt-1"
-                  >
+                  <div className="grid grid-cols-2 sm:flex sm:flex-wrap align-items-center gap-2.5 sm:gap-3 pt-1">
                     <button
                       type="button"
                       onClick={() => switchView('register')}
@@ -587,7 +578,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <div className="col-span-2 sm:col-span-1 sm:w-auto">
                       <PWAInstallButton variant="hero" label="Install App" />
                     </div>
-                  </motion.div>
+                  </div>
                 </div>
 
                 <div className="col-lg-6 position-relative min-h-[240px] sm:min-h-[340px] lg:min-h-[430px] overflow-hidden bg-gradient-to-br from-[#3E2417] to-[#7A4928] dark:from-[#120B08] dark:to-[#3E2417]">
