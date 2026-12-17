@@ -40,12 +40,12 @@ const initServiceWorker = () => {
 };
 
 if (document.readyState === 'complete') {
-  window.setTimeout(initServiceWorker, 800);
+  window.setTimeout(initServiceWorker, 2000);
 } else {
   window.addEventListener(
     'load',
     () => {
-      window.setTimeout(initServiceWorker, 800);
+      window.setTimeout(initServiceWorker, 2000);
     },
     { once: true }
   );

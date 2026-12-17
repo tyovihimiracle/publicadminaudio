@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -46,8 +46,11 @@ import {
 } from '../lib/firestoreDb';
 import type { UserProfile } from '../types';
 import { GesLogo } from './GesLogo';
-import { LegalTermsModal } from './LegalTermsModal';
 import { PWAInstallButton } from './PWAInstallButton';
+
+const LegalTermsModal = lazy(() =>
+  import('./LegalTermsModal').then((m) => ({ default: m.LegalTermsModal }))
+);
 
 interface AuthViewProps {
   darkMode: boolean;
@@ -595,6 +598,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                           ? 'Public Administration student studying lecture notes and video lectures in an evening study lounge'
                           : 'Public Administration students studying lecture notes and listening to audio lectures in a sunlit academic library'
                       }
+                      decoding="async"
+                      fetchPriority="low"
                       referrerPolicy="no-referrer"
                       initial={{ opacity: 0.4, scale: 1.02 }}
                       animate={{ opacity: 1, scale: 1 }}
@@ -1332,21 +1337,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
       <AnimatePresence>
         {legalModalTarget && (
-          <LegalTermsModal
-            key="auth-legal-terms-modal"
-            onClose={() => setLegalModalTarget(null)}
-            onAccept={
-              legalModalTarget === 'register'
-                ? () => {
-                    setAcceptedRegisterTerms(true);
-                    setLegalModalTarget(null);
-                    if (error?.toLowerCase().includes('legal')) {
-                      setError(null);
+          <Suspense fallback={null}>
+            <LegalTermsModal
+              key="auth-legal-terms-modal"
+              onClose={() => setLegalModalTarget(null)}
+              onAccept={
+                legalModalTarget === 'register'
+                  ? () => {
+                      setAcceptedRegisterTerms(true);
+                      setLegalModalTarget(null);
+                      if (error?.toLowerCase().includes('legal')) {
+                        setError(null);
+                      }
                     }
-                  }
-                : undefined
-            }
-          />
+                  : undefined
+              }
+            />
+          </Suspense>
         )}
       </AnimatePresence>
     </div>

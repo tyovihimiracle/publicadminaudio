@@ -141,20 +141,6 @@
     <meta name="apple-mobile-web-app-title" content="Public Admin" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      id="ges-google-fonts"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
-      rel="stylesheet"
-      media="print"
-    />
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
-        rel="stylesheet"
-      />
-    </noscript>
     <style>
       html, body {
         margin: 0;
@@ -227,35 +213,43 @@
         };
       }
       window.__gesAppMounted = false;
-      (function () {
-        var fontLink = document.getElementById('ges-google-fonts');
-        if (fontLink) {
-          fontLink.addEventListener('load', function () {
-            fontLink.media = 'all';
-          });
-        }
-      })();
       window.addEventListener('beforeinstallprompt', function (e) {
         e.preventDefault();
         window.__gesDeferredInstallPrompt = e;
       });
+      window.addEventListener('load', function () {
+        try {
+          var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+          var saveData = conn && conn.saveData;
+          var eff = conn && conn.effectiveType;
+          if (saveData || eff === 'slow-2g' || eff === '2g') return;
+          window.setTimeout(function () {
+            var link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = 'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap';
+            document.head.appendChild(link);
+          }, 1200);
+        } catch (e) {}
+      });
       (function () {
-        function showBootIssue(message) {
+        function wireReload(btnEl) {
+          if (!btnEl) return;
+          btnEl.style.display = 'inline-block';
+          btnEl.onclick = function () {
+            try {
+              sessionStorage.removeItem('ges_sw_healed');
+            } catch (e) {}
+            window.location.reload();
+          };
+        }
+        function showBootIssue(message, hideSpinner) {
           if (window.__gesAppMounted) return;
           var msgEl = document.getElementById('ges-boot-msg');
           var btnEl = document.getElementById('ges-boot-reload');
           var spinEl = document.getElementById('ges-boot-spinner');
           if (msgEl) msgEl.textContent = message;
-          if (btnEl) {
-            btnEl.style.display = 'inline-block';
-            btnEl.onclick = function () {
-              try {
-                sessionStorage.removeItem('ges_sw_healed');
-              } catch (e) {}
-              window.location.reload();
-            };
-          }
-          if (spinEl) spinEl.style.display = 'none';
+          wireReload(btnEl);
+          if (spinEl && hideSpinner) spinEl.style.display = 'none';
         }
         function tryHealStaleCacheAndReload(fallbackMessage) {
           try {
@@ -279,13 +273,13 @@
               if (jobs.length > 0) {
                 Promise.all(jobs).then(
                   function () { window.location.reload(); },
-                  function () { showBootIssue(fallbackMessage); }
+                  function () { showBootIssue(fallbackMessage, true); }
                 );
                 return;
               }
             }
           } catch (e) {}
-          showBootIssue(fallbackMessage);
+          showBootIssue(fallbackMessage, true);
         }
         window.addEventListener(
           'error',
@@ -294,13 +288,14 @@
             var target = ev && ev.target;
             if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
               tryHealStaleCacheAndReload(
-                'A required app script failed to load on this browser. Tap Reload to refresh.'
+                'A required app file could not load on this network. Tap Reload to try again.'
               );
               return;
             }
             if (ev && ev.message) {
               showBootIssue(
-                'Unable to finish loading on this browser (' + ev.message + '). Tap Reload to try again.'
+                'Unable to finish loading on this browser (' + ev.message + '). Tap Reload to try again.',
+                true
               );
             }
           },
@@ -308,14 +303,19 @@
         );
         window.addEventListener('unhandledrejection', function () {
           if (!window.__gesAppMounted) {
-            showBootIssue('Startup took longer than expected or a script failed to load. Tap Reload to try again.');
+            showBootIssue('Network was interrupted while starting the app. Tap Reload to try again.', true);
           }
         });
         window.setTimeout(function () {
           if (!window.__gesAppMounted) {
-            showBootIssue('Loading is taking longer than expected on this connection. Tap Reload to refresh.');
+            showBootIssue('Slow network detected — still loading your lecture workspace...', false);
           }
-        }, 8000);
+        }, 5000);
+        window.setTimeout(function () {
+          if (!window.__gesAppMounted) {
+            showBootIssue('Network connection is very slow. Keep waiting or tap Reload below.', false);
+          }
+        }, 14000);
       })();
     </script>
   </head>

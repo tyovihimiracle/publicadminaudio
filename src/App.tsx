@@ -8,16 +8,24 @@ import {
 } from 'firebase/auth';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { AuthView } from './components/AuthView';
-import { EmailVerificationView } from './components/EmailVerificationView';
 import { GesLogo } from './components/GesLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PWAOnboardingTour } from './components/PWAOnboardingTour';
 
 const AdminPortal = lazy(() =>
   import('./components/AdminPortal').then((m) => ({ default: m.AdminPortal }))
 );
 const StudentPortal = lazy(() =>
   import('./components/StudentPortal').then((m) => ({ default: m.StudentPortal }))
+);
+const EmailVerificationView = lazy(() =>
+  import('./components/EmailVerificationView').then((m) => ({
+    default: m.EmailVerificationView,
+  }))
+);
+const PWAOnboardingTour = lazy(() =>
+  import('./components/PWAOnboardingTour').then((m) => ({
+    default: m.PWAOnboardingTour,
+  }))
 );
 import { useDevicePlatform } from './hooks/useDevicePlatform';
 import { setAuthToken, setFirebaseTokenProvider } from './lib/api';
@@ -300,11 +308,16 @@ export default function App() {
     });
 
     let active = true;
-    const initTimeout = window.setTimeout(() => {
-      if (active && !actionProcessingRef.current) {
-        setInitializing(false);
-      }
-    }, 6500);
+    const isOffline =
+      typeof navigator !== 'undefined' && navigator.onLine === false;
+    const initTimeout = window.setTimeout(
+      () => {
+        if (active && !actionProcessingRef.current) {
+          setInitializing(false);
+        }
+      },
+      isOffline ? 800 : 3000
+    );
 
     const unsubscribe = onAuthStateChanged(auth, async (nextFbUser) => {
       if (!active) return;
@@ -507,18 +520,26 @@ export default function App() {
   if (fbUser && !fbUser.emailVerified) {
     return (
       <MotionConfig reducedMotion="user">
-        <EmailVerificationView
-          email={fbUser.email || ''}
-          darkMode={darkMode}
-          onToggleDark={() => setDarkMode((d) => !d)}
-          busy={verifyBusy}
-          verifiedTransition={verifiedTransition}
-          notice={verifyNotice}
-          noticeTone={verifyNoticeTone}
-          onCheckVerified={handleCheckEmailVerified}
-          onResendLink={handleResendVerification}
-          onUseAnotherAccount={handleBackToLoginFromVerification}
-        />
+        <Suspense
+          fallback={
+            <div className="d-flex min-h-dvh-app align-items-center justify-content-center bg-[#FAF7F3] dark:bg-[#120B08] px-4">
+              <div className="spinner-border spinner-border-sm text-[#5C3A21] dark:text-[#D4A373]" />
+            </div>
+          }
+        >
+          <EmailVerificationView
+            email={fbUser.email || ''}
+            darkMode={darkMode}
+            onToggleDark={() => setDarkMode((d) => !d)}
+            busy={verifyBusy}
+            verifiedTransition={verifiedTransition}
+            notice={verifyNotice}
+            noticeTone={verifyNoticeTone}
+            onCheckVerified={handleCheckEmailVerified}
+            onResendLink={handleResendVerification}
+            onUseAnotherAccount={handleBackToLoginFromVerification}
+          />
+        </Suspense>
       </MotionConfig>
     );
   }
@@ -583,7 +604,9 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <OfflineIndicator />
-      <PWAOnboardingTour />
+      <Suspense fallback={null}>
+        <PWAOnboardingTour />
+      </Suspense>
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={activeKey}

@@ -131,5 +131,5 @@ async function testConnection(): Promise<void> {
 if (typeof window !== 'undefined') {
   window.setTimeout(() => {
     void testConnection();
-  }, 250);
+  }, 2500);
 }
